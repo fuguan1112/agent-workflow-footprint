@@ -1,0 +1,8 @@
+# 只保留“调研报告”和“设计方案”；其余一律忽略
+/*
+!/.gitignore
+!/README.md
+!/设计方案.md
+!/notes/
+/notes/*
+!/notes/调研报告_第1周.md
