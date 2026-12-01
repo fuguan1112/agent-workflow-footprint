@@ -1,0 +1,28 @@
+{
+  "task_id": "fs-001",
+  "version": "0.1",
+  "family": "filesystem",
+  "prompt": "读取 data/sales.csv，按 region 汇总 amount，写入 out/summary.csv，表头 region,total。",
+  "initial_state": {
+    "source": "tasks/fs-001/initial"
+  },
+  "tools": ["fs"],
+  "plan_track": true,
+  "success_check": [
+    {
+      "type": "file_equals",
+      "path": "out/summary.csv",
+      "expected": "region,total\nNorth,300\nSouth,200"
+    }
+  ],
+  "budget": {
+    "max_steps": 8,
+    "max_tool_calls": 8,
+    "max_tokens": 0,
+    "max_usd": 0.0
+  },
+  "source": "synthetic",
+  "license": "CC-BY-4.0",
+  "state_scope": "episode_local",
+  "min_resource_tier": "T0"
+}

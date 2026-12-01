@@ -1,0 +1,17 @@
+{
+  "episode_id": "fs-001-scripted-01",
+  "task": "tasks/fs-001/task.json",
+  "agent": {
+    "kind": "scripted",
+    "script": "episodes/fs-001.script.json"
+  },
+  "limits": {
+    "max_steps": 8,
+    "max_tool_calls": 8,
+    "max_tokens": 0,
+    "max_usd": 0.0
+  },
+  "tools": ["fs"],
+  "seed": 0,
+  "parallelism": 1
+}

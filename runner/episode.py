@@ -1,0 +1,39 @@
+"""Shared data objects for the runner."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any
+
+
+@dataclass
+class Action:
+    """What the agent decides to do next."""
+
+    kind: str  # plan | tool_call | submit
+    steps: list[str] = field(default_factory=list)
+    tool: str | None = None
+    args: dict[str, Any] = field(default_factory=dict)
+    answer: str = ""
+    status: str = "ok"
+    usage: dict[str, Any] | None = None
+    latency_ms: float | None = None
+    model: str | None = None
+
+
+@dataclass
+class Observation:
+    """What the environment returns to the agent."""
+
+    kind: str  # task | plan_ack | tool_result
+    content: str = ""
+    tool: str = ""
+    error: str = ""
+    status: str = "ok"
+    latency_ms: float = 0.0
+    bytes_in: int = 0
+    bytes_out: int = 0
+    cpu_pct: float | None = None
+    rss_mb: float | None = None
+    gpu_mem_mb: float | None = None
+    meta: dict[str, Any] = field(default_factory=dict)

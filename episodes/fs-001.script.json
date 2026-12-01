@@ -1,0 +1,34 @@
+[
+  {
+    "type": "plan",
+    "steps": [
+      "列出工作区",
+      "读取 data/sales.csv",
+      "按 region 汇总 amount",
+      "写入 out/summary.csv"
+    ]
+  },
+  {
+    "type": "tool_call",
+    "tool": "fs",
+    "args": {"op": "list", "path": "."}
+  },
+  {
+    "type": "tool_call",
+    "tool": "fs",
+    "args": {"op": "read", "path": "data/sales.csv"}
+  },
+  {
+    "type": "tool_call",
+    "tool": "fs",
+    "args": {
+      "op": "write",
+      "path": "out/summary.csv",
+      "content": "region,total\nNorth,300\nSouth,200\n"
+    }
+  },
+  {
+    "type": "submit",
+    "answer": "已写入 out/summary.csv"
+  }
+]

@@ -6,3 +6,22 @@
 !/notes/
 /notes/*
 !/notes/调研报告_第1周.md
+!/runner/
+!/runner/**
+!/tasks/
+!/tasks/**
+!/episodes/
+!/episodes/**
+!/tests/
+!/tests/**
+!/.vscode/
+!/.vscode/**
+!/requirements.txt
+!/.env.example
+
+# 运行产物、缓存、虚拟环境
+runs/
+.venv/
+__pycache__/
+*.pyc
+.env
