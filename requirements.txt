@@ -1,5 +1,0 @@
-# A 阶段只需标准库；以下均为可选
-psutil>=5.9      # CPU/RSS 采样；没有也能跑，资源字段记 null
-pynvml>=11.5     # 显存采样；没有也能跑
-PyYAML>=6.0      # 如果 episode 文件写成真正的 YAML 而不是 JSON
-pytest>=8.0      # 可选，跑 tests/

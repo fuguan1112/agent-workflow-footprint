@@ -1,0 +1,5 @@
+# A 阶段核心只用标准库；以下为本地足迹采样 / YAML 配置的可选依赖
+psutil>=5.9        # CPU/RSS 采样；没有也能跑，资源字段记 null
+nvidia-ml-py>=12   # 提供 pynvml 模块，采显存；没有也能跑
+PyYAML>=6.0        # 如果 episode 写成真正的 YAML
+# 测试用标准库 unittest，不需要 pytest

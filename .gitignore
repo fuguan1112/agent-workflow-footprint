@@ -1,4 +1,4 @@
-# 只保留“调研报告”和“设计方案”；其余一律忽略
+# 只保留文档与 code/ 源码；数据、PDF、运行产物一律忽略
 /*
 !/.gitignore
 !/README.md
@@ -6,22 +6,18 @@
 !/notes/
 /notes/*
 !/notes/调研报告_第1周.md
-!/runner/
-!/runner/**
-!/tasks/
-!/tasks/**
-!/episodes/
-!/episodes/**
-!/tests/
-!/tests/**
-!/.vscode/
-!/.vscode/**
-!/requirements.txt
-!/.env.example
-
-# 运行产物、缓存、虚拟环境
-runs/
-.venv/
+!/code/
+/code/*
+!/code/runner/
+!/code/tasks/
+!/code/episodes/
+!/code/tests/
+!/code/.vscode/
+!/code/requirements.txt
+!/code/.env.example
+!/code/README.md
+/code/runs/
+/code/.venv/
+/code/.env
 __pycache__/
 *.pyc
-.env

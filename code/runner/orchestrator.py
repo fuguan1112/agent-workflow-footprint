@@ -53,12 +53,13 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
     trace = TraceWriter(run_dir, episode_id)
     ehash = env_hash()
     tools = ToolRuntime(workspace)
-    agent = make_agent(episode["agent"], tools.list_tools(), ROOT)
+    plan_track = bool(task.get("plan_track", False))
+    agent = make_agent(episode["agent"], tools.list_tools(), ROOT, plan_track=plan_track)
 
     limits = {**task.get("budget", {}), **episode.get("limits", {})}
     max_steps = int(limits.get("max_steps", 8))
     max_tool_calls = int(limits.get("max_tool_calls", 8))
-    plan_track = bool(task.get("plan_track", False))
+    max_tokens = int(limits.get("max_tokens", 0) or 0)
 
     plan: dict[str, Any] | None = None
     plan_written = False
@@ -85,6 +86,14 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
         agent_wall_ms = round((time.perf_counter() - t0) * 1000, 3)
         if action.usage:
             tokens += int(action.usage.get("total_tokens", 0) or 0)
+        if max_tokens and tokens > max_tokens:
+            trace.write({
+                "type": "budget_exhausted", "step_id": step,
+                "node_id": f"b{step}", "payload": {"tokens": tokens, "max_tokens": max_tokens},
+                "status": "budget_exhausted",
+            })
+            status = "budget_exhausted"
+            break
 
         if action.kind == "plan":
             if not plan_track:
