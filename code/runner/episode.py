@@ -36,4 +36,5 @@ class Observation:
     cpu_pct: float | None = None
     rss_mb: float | None = None
     gpu_mem_mb: float | None = None
+    resource_scope: dict[str, str] = field(default_factory=dict)
     meta: dict[str, Any] = field(default_factory=dict)

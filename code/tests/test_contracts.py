@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import json
 import shutil
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
 from runner.agent import OpenAIAgent
 from runner.episode import Action, Observation
+from runner.observe import ResourceSampler
 from runner.orchestrator import run_episode
 from runner.tools import FS_MANIFEST, ToolRuntime
 
@@ -209,6 +211,107 @@ class BudgetAndErrorTest(unittest.TestCase):
         meta = json.loads((run_dir / "run_meta.json").read_text(encoding="utf-8"))
         self.assertEqual(meta["status"], "error")
         self.assertIn("boom", meta["error"]["error_message"])
+
+
+class P0ContractTest(unittest.TestCase):
+    def setUp(self):
+        self.root = Path("tests/_tmp_p0")
+        if self.root.exists():
+            shutil.rmtree(self.root)
+        self.root.mkdir(parents=True)
+        self.initial = self.root / "initial"
+        self.initial.mkdir()
+        (self.initial / "a.txt").write_text("hello", encoding="utf-8")
+
+    def tearDown(self):
+        if self.root.exists():
+            shutil.rmtree(self.root)
+
+    def test_episode_id_rejects_traversal(self):
+        episode, runs = _fixture(self.root, tool_calls=0)
+        data = json.loads(episode.read_text(encoding="utf-8"))
+        data["episode_id"] = "../escape"
+        episode.write_text(json.dumps(data), encoding="utf-8")
+        with self.assertRaises(ValueError):
+            run_episode(episode, runs_dir=runs, force=True)
+        self.assertFalse((runs / "escape").exists())
+
+    def test_reset_restores_initial_state(self):
+        work = self.root / "work"
+        shutil.copytree(self.initial, work)
+        runtime = ToolRuntime(work, allowed=["fs"], initial_source=self.initial)
+        self.assertEqual(runtime.call("fs", {"op": "read", "path": "a.txt"}).status, "ok")
+        self.assertEqual(
+            runtime.call("fs", {"op": "write", "path": "b.txt", "content": "x"}).status,
+            "ok",
+        )
+        self.assertEqual(runtime.snapshot()["files"], 2)
+        result = runtime.reset()
+        self.assertTrue(result["ok"])
+        self.assertFalse((work / "b.txt").exists())
+        self.assertTrue((work / "a.txt").exists())
+        self.assertEqual(runtime.snapshot()["files"], 1)
+
+    def test_permissions_narrow_and_approval(self):
+        work = self.root / "work2"
+        shutil.copytree(self.initial, work)
+        runtime = ToolRuntime(
+            work, allowed=["fs"],
+            permissions={"fs": {"ops": ["list", "read"]}},
+        )
+        obs = runtime.call("fs", {"op": "write", "path": "b.txt", "content": "x"})
+        self.assertEqual(obs.status, "error")
+        self.assertIn("not permitted", obs.error)
+        self.assertEqual(runtime.call("fs", {"op": "read", "path": "a.txt"}).status, "ok")
+
+        guarded = ToolRuntime(
+            work, allowed=["fs"],
+            permissions={"fs": {"require_approval": ["write"]}},
+        )
+        denied = guarded.call("fs", {"op": "write", "path": "b.txt", "content": "x"})
+        self.assertIn("approval required", denied.error)
+        allowed = ToolRuntime(
+            work, allowed=["fs"],
+            permissions={"fs": {"require_approval": ["write"]}},
+            approver=lambda name, op, args: True,
+        )
+        self.assertEqual(
+            allowed.call("fs", {"op": "write", "path": "b.txt", "content": "x"}).status,
+            "ok",
+        )
+
+    def test_resource_sampler_is_process_level(self):
+        sampler = ResourceSampler()
+        sampler.sample()
+        time.sleep(0.02)
+        sample = sampler.sample()
+        self.assertIn("cpu_pct", sample)
+        self.assertIn("rss_mb", sample)
+        self.assertEqual(sample["resource_scope"]["cpu"], "process")
+        self.assertIn(sample["resource_scope"]["gpu_mem"], {"process", "device", "unavailable"})
+
+    def test_run_meta_records_repro_and_workspace_hashes(self):
+        episode, runs = _fixture(self.root, tool_calls=1, max_tool_calls=8)
+        result = run_episode(episode, runs_dir=runs, force=True)
+        meta = json.loads(
+            (Path(result["run_dir"]) / "run_meta.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(meta["seed"], 0)
+        self.assertEqual(meta["tool_versions"], {"fs": "0.1.0"})
+        self.assertEqual(len(meta["task_hash"]), 16)
+        self.assertEqual(len(meta["episode_hash"]), 16)
+        self.assertGreaterEqual(meta["workspace_start"]["files"], 1)
+        self.assertIn("workspace_end", meta)
+        self.assertEqual(meta["resource_measurement"]["cpu"].startswith("process"), True)
+        events = [
+            json.loads(line)
+            for line in (Path(result["run_dir"]) / "trace.jsonl")
+            .read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
+        tool_events = [e for e in events if e["type"] == "tool_call"]
+        self.assertTrue(tool_events)
+        self.assertIn("resource_scope", tool_events[0])
 
 
 if __name__ == "__main__":

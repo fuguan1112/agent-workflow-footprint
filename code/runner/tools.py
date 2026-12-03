@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import shutil
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from .episode import Observation
-from .observe import snapshot_resources
+from .observe import ResourceSampler
 
 FS_MANIFEST: dict[str, Any] = {
     "name": "fs",
@@ -29,22 +31,67 @@ FS_MANIFEST: dict[str, Any] = {
     "source": "local_python",
 }
 
+SideEffect = str
+Approver = Callable[[str, str, dict[str, Any]], bool]
+
 
 class ToolRuntime:
-    def __init__(self, workspace: Path, allowed: list[str] | None = None):
+    def __init__(
+        self,
+        workspace: Path,
+        allowed: list[str] | None = None,
+        initial_source: str | Path | None = None,
+        permissions: dict[str, dict[str, Any]] | None = None,
+        approver: Approver | None = None,
+    ):
         self.workspace = Path(workspace).resolve()
         self.workspace.mkdir(parents=True, exist_ok=True)
+        self.initial_source = (
+            Path(initial_source).resolve() if initial_source is not None else None
+        )
+        self.permissions = permissions or {}
+        self.approver = approver
         self._manifests: dict[str, dict[str, Any]] = {"fs": FS_MANIFEST}
         self.allowed = set(self._manifests) if allowed is None else set(allowed)
         unknown = self.allowed - set(self._manifests)
         if unknown:
             raise ValueError(f"unknown tools: {sorted(unknown)}")
+        self.sampler = ResourceSampler()
 
     def list_tools(self) -> list[dict[str, Any]]:
         return [
             manifest for name, manifest in self._manifests.items()
             if name in self.allowed
         ]
+
+    def tool_versions(self) -> dict[str, str]:
+        return {
+            name: str(manifest.get("version", "unknown"))
+            for name, manifest in self._manifests.items()
+            if name in self.allowed
+        }
+
+    def _base_ops(self, name: str) -> set[str]:
+        side_effect: SideEffect = str(
+            self._manifests[name].get("side_effect", "read")
+        )
+        if side_effect == "read_write":
+            return {"list", "read", "write"}
+        if side_effect == "destructive":
+            return {"list", "read", "write", "delete"}
+        return {"list", "read"}
+
+    def _allowed_ops(self, name: str) -> set[str]:
+        """Permission can narrow the side_effect set, never widen it."""
+        base = self._base_ops(name)
+        override = self.permissions.get(name, {}).get("ops")
+        if override is None:
+            return base
+        return base & {str(op) for op in override}
+
+    def _requires_approval(self, name: str, op: str) -> bool:
+        required = self.permissions.get(name, {}).get("require_approval", [])
+        return op in {str(x) for x in required}
 
     def call(self, name: str, args: dict[str, Any] | None) -> Observation:
         args = args or {}
@@ -55,8 +102,23 @@ class ToolRuntime:
             )
 
         op = str(args.get("op", ""))
+        if op not in self._allowed_ops(name):
+            return Observation(
+                kind="tool_result", tool=name, status="error",
+                error=f"op not permitted for {name}: {op!r}",
+                meta={"op": op, "path": args.get("path")},
+            )
+        if self._requires_approval(name, op):
+            approved = bool(self.approver and self.approver(name, op, args))
+            if not approved:
+                return Observation(
+                    kind="tool_result", tool=name, status="error",
+                    error=f"approval required for {name}.{op}",
+                    meta={"op": op, "path": args.get("path")},
+                )
+
         t0 = time.perf_counter_ns()
-        before = snapshot_resources()
+        before = self.sampler.sample()
         try:
             if op == "list":
                 content = self._list(str(args.get("path", ".")))
@@ -70,7 +132,11 @@ class ToolRuntime:
         except Exception as exc:  # noqa: BLE001 - tool errors are data
             content, status, error = "", "error", f"{type(exc).__name__}: {exc}"
         latency_ms = (time.perf_counter_ns() - t0) / 1e6
-        after = snapshot_resources()
+        after = self.sampler.sample()
+
+        def pick(key: str):
+            return after[key] if after.get(key) is not None else before.get(key)
+
         return Observation(
             kind="tool_result",
             tool=name,
@@ -80,9 +146,10 @@ class ToolRuntime:
             latency_ms=round(latency_ms, 3),
             bytes_in=len(json.dumps(args, ensure_ascii=False).encode("utf-8")),
             bytes_out=len(content.encode("utf-8")),
-            cpu_pct=after["cpu_pct"] if after["cpu_pct"] is not None else before["cpu_pct"],
-            rss_mb=after["rss_mb"] if after["rss_mb"] is not None else before["rss_mb"],
-            gpu_mem_mb=after["gpu_mem_mb"] if after["gpu_mem_mb"] is not None else before["gpu_mem_mb"],
+            cpu_pct=pick("cpu_pct"),
+            rss_mb=pick("rss_mb"),
+            gpu_mem_mb=pick("gpu_mem_mb"),
+            resource_scope=after.get("resource_scope", {}),
             meta={"op": op, "path": args.get("path")},
         )
 
@@ -126,11 +193,49 @@ class ToolRuntime:
         return f"wrote {len(content.encode('utf-8'))} bytes to {rel}"
 
     def reset(self) -> dict[str, Any]:
-        return {"ok": True}
+        """Restore the workspace from the task's initial state."""
+        if self.initial_source is None or not self.initial_source.exists():
+            return {"ok": False, "reason": "no_initial_source"}
+        for child in list(self.workspace.iterdir()):
+            if child.is_dir():
+                shutil.rmtree(child)
+            else:
+                child.unlink()
+        for path in self.initial_source.rglob("*"):
+            if path.is_file():
+                rel = path.relative_to(self.initial_source)
+                dest = self.workspace / rel
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(path, dest)
+        return {"ok": True, **self.snapshot()}
 
     def snapshot(self) -> dict[str, Any]:
-        files = [str(p.relative_to(self.workspace)) for p in self.workspace.rglob("*") if p.is_file()]
-        return {"files": len(files), "paths": files[:50]}
+        """Cheap content fingerprint: path + size, no data copied."""
+        files: list[dict[str, Any]] = []
+        digest = hashlib.sha256()
+        for path in sorted(self.workspace.rglob("*")):
+            if not path.is_file():
+                continue
+            rel = str(path.relative_to(self.workspace)).replace("\\", "/")
+            stat = path.stat()
+            size = stat.st_size
+            if size <= 5_000_000:
+                content_sig = hashlib.sha256(path.read_bytes()).hexdigest()[:16]
+            else:
+                content_sig = f"size:{size}:mtime_ns:{stat.st_mtime_ns}"
+            files.append({"path": rel, "size": size, "sha256": content_sig})
+            digest.update(f"{rel}\0{size}\0{content_sig}\n".encode("utf-8"))
+        return {
+            "files": len(files),
+            "digest": digest.hexdigest()[:16],
+            "paths": [row["path"] for row in files[:50]],
+        }
 
     def health(self) -> dict[str, Any]:
-        return {"ok": True, "workspace": str(self.workspace)}
+        return {
+            "ok": True,
+            "workspace": str(self.workspace),
+            "allowed": sorted(self.allowed),
+            "ops": {name: sorted(self._allowed_ops(name)) for name in self.allowed},
+            "tool_versions": self.tool_versions(),
+        }

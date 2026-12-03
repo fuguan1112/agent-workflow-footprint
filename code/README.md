@@ -68,6 +68,14 @@ cd code
 - `max_steps` / `max_tool_calls` / `max_tokens` / `max_usd` 任一耗尽都会写
   `budget_exhausted`（带 `reason`），不会静默结束。
 
+## 路径、状态与复现
+
+- `episode_id` 只接受普通名字：含 `/`、`\`、`..`、Windows 保留名（`CON`/`NUL`/`COM1` 等）会直接报错，不会拼出 `runs/` 之外的目录。
+- `ToolRuntime.reset()` 从任务初始状态恢复 workspace；`snapshot()` 返回文件数 + 内容摘要（path+size 的 sha256），`run_meta.workspace_start/end` 各记一次。
+- `permissions` 可收窄工具操作（例如 `{"fs": {"ops": ["list", "read"]}}`），`side_effect=read` 的工具永远不能写；`require_approval` 的操作需要构造 `ToolRuntime(..., approver=...)`，默认拒绝。
+- `run_meta` 记 `seed`、`task_hash`、`episode_hash`、`model`、`model_version`、`tool_versions`、`pricing`、`workspace_start/end`。`model_version=null` 表示 provider 没暴露不可变 build id，不猜。
+- 资源采样是进程级：`cpu_pct` 是“进程 CPU 时间增量 / wall time”（单核百分比，可能 >100）；`rss_mb` 是进程 RSS；`gpu_mem_mb` 优先取进程显存，NVML 不可用时为 `null`，`resource_scope.gpu_mem` 写 `process/device/unavailable`。
+
 ## 产物
 
 每次运行写到 `code/runs/<episode_id>/`（已 git 忽略）：

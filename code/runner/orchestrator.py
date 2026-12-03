@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import shutil
 import time
@@ -35,12 +36,43 @@ def _abs(value: str | Path) -> Path:
     return path if path.is_absolute() else ROOT / path
 
 
+def _sha16(value: Any) -> str:
+    raw = json.dumps(value, ensure_ascii=False, sort_keys=True, default=str)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+
+
+_RESERVED_NAMES = {
+    "CON", "PRN", "AUX", "NUL",
+    *{f"COM{i}" for i in range(1, 10)},
+    *{f"LPT{i}" for i in range(1, 10)},
+}
+
+
+def _validate_episode_id(value: Any) -> str:
+    """Reject separators, traversal and Windows device names before path use."""
+    episode_id = str(value).strip()
+    if not episode_id or episode_id in {".", ".."}:
+        raise ValueError("episode_id must be a plain name")
+    if any(ord(ch) < 32 for ch in episode_id):
+        raise ValueError("episode_id contains control characters")
+    if any(ch in episode_id for ch in '\\/:*?"<>|'):
+        raise ValueError("episode_id contains a path separator or reserved character")
+    if episode_id.endswith((" ", ".")):
+        raise ValueError("episode_id must not end with a space or dot")
+    if episode_id.split(".")[0].upper() in _RESERVED_NAMES:
+        raise ValueError("episode_id is a reserved Windows device name")
+    return episode_id
+
+
 def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", force: bool = False) -> dict[str, Any]:
     episode = load_config(_abs(episode_path))
     task = load_json(_abs(episode["task"]))
 
-    episode_id = str(episode["episode_id"])
-    run_dir = _abs(runs_dir) / episode_id
+    episode_id = _validate_episode_id(episode["episode_id"])
+    runs_root = _abs(runs_dir).resolve()
+    run_dir = (runs_root / episode_id).resolve()
+    if run_dir.parent != runs_root:
+        raise ValueError("episode_id escapes the runs directory")
     if run_dir.exists():
         if not force:
             raise FileExistsError(f"{run_dir} exists; pass --force to rerun")
@@ -48,10 +80,17 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
     run_dir.mkdir(parents=True)
 
     workspace = run_dir / "workspace"
-    _copy_initial(_abs(task["initial_state"]["source"]), workspace)
+    initial_source = _abs(task["initial_state"]["source"])
+    _copy_initial(initial_source, workspace)
 
     trace = TraceWriter(run_dir, episode_id)
     ehash = env_hash()
+    seed = int(episode.get("seed", task.get("seed", 0)) or 0)
+    agent_cfg = episode.get("agent", {})
+    model = agent_cfg.get("model")
+    model_version = agent_cfg.get("model_version")
+    task_hash = _sha16(task)
+    episode_hash = _sha16(episode)
 
     # task.json 是工具白名单的来源；episode.tools 只做一致性检查，不再被忽略。
     requested = task.get("tools")
@@ -64,7 +103,14 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
         raise ValueError("task.tools and episode.tools differ")
     requested = list(dict.fromkeys(str(x) for x in requested))
 
-    tools = ToolRuntime(workspace, allowed=requested)
+    permissions = episode.get("permissions") or task.get("permissions") or {}
+    tools = ToolRuntime(
+        workspace,
+        allowed=requested,
+        initial_source=initial_source,
+        permissions=permissions,
+    )
+    start_snapshot = tools.snapshot()
     plan_track = bool(task.get("plan_track", False))
 
     limits = {**task.get("budget", {}), **episode.get("limits", {})}
@@ -95,7 +141,13 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
         "type": "episode_start",
         "task_id": task["task_id"],
         "agent_kind": episode["agent"].get("kind", "scripted"),
+        "model": model,
+        "model_version": model_version,
+        "seed": seed,
+        "task_hash": task_hash,
+        "episode_hash": episode_hash,
         "tools": requested,
+        "tool_versions": tools.tool_versions(),
         "env_hash": ehash,
         "measurement_location": "local_baremetal",
     })
@@ -215,6 +267,7 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
                     "cpu_pct": obs.cpu_pct,
                     "rss_mb": obs.rss_mb,
                     "gpu_mem_mb": obs.gpu_mem_mb,
+                    "resource_scope": obs.resource_scope,
                     "exec_mode": "local_deterministic",
                     "measurement_location": "local_baremetal",
                     "env_hash": ehash,
@@ -282,13 +335,22 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
         json.dumps(evaluation, ensure_ascii=False, indent=2), encoding="utf-8",
     )
 
+    end_snapshot = tools.snapshot()
     meta = {
         "episode_id": episode_id,
         "task_id": task["task_id"],
+        "seed": seed,
+        "task_hash": task_hash,
+        "episode_hash": episode_hash,
         "host_id": "win-local",
         "host_role": "measurement",
         "measurement_location": "local_baremetal",
         "env_hash": ehash,
+        "model": model,
+        "model_version": model_version,
+        "model_version_note": "null = provider did not expose an immutable build id",
+        "temperature": agent_cfg.get("temperature"),
+        "tool_versions": tools.tool_versions(),
         "agent": episode["agent"],
         "tools": requested,
         "limits": limits,
@@ -301,6 +363,13 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
         "pricing": pricing if pricing_known else None,
         "budget_enforced": budget_enforced,
         "plan_present": plan_written,
+        "workspace_start": start_snapshot,
+        "workspace_end": end_snapshot,
+        "resource_measurement": {
+            "cpu": "process cpu_time delta / wall time, percent of one core",
+            "rss": "process RSS",
+            "gpu_mem": "process if NVML exposes it, else device-wide",
+        },
         "status": status,
         "error": error,
     }

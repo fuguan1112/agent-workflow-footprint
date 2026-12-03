@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import platform
 import sys
 import time
@@ -39,24 +40,104 @@ def env_hash() -> str:
     return hashlib.sha256("|".join(parts).encode("utf-8")).hexdigest()[:16]
 
 
-def snapshot_resources() -> dict[str, Any]:
-    """Return a best-effort sample; missing values stay None, never 0."""
-    data: dict[str, Any] = {"cpu_pct": None, "rss_mb": None, "gpu_mem_mb": None}
-    if PSUTIL is not None:
+class ResourceSampler:
+    """Process-level resource samples.
+
+    ``cpu_pct`` is the CPU-time delta over wall time for this process, expressed
+    as percent of one core (so a busy multi-threaded process can exceed 100).
+    ``gpu_mem_mb`` is process-level when NVML exposes it; otherwise it is the
+    device-wide value and ``resource_scope['gpu_mem']`` says ``device``.
+    """
+
+    def __init__(self) -> None:
+        self.pid = os.getpid()
+        self.proc = None
+        self.last_cpu_s: float | None = None
+        self.last_wall: float | None = None
+        if PSUTIL is not None:
+            try:
+                self.proc = PSUTIL.Process(self.pid)
+                self.last_cpu_s = self._cpu_seconds()
+                self.last_wall = time.perf_counter()
+            except Exception:
+                self.proc = None
+
+    def _cpu_seconds(self) -> float | None:
+        if self.proc is None:
+            return None
         try:
-            proc = PSUTIL.Process()
-            data["cpu_pct"] = proc.cpu_percent(interval=None)
-            data["rss_mb"] = round(proc.memory_info().rss / 1024 / 1024, 2)
+            times = self.proc.cpu_times()
+            return float(times.user + times.system)
         except Exception:
-            pass
-    if PYNVML is not None:
+            return None
+
+    def _gpu_mem(self) -> tuple[float | None, str]:
+        if PYNVML is None:
+            return None, "unavailable"
         try:
             handle = PYNVML.nvmlDeviceGetHandleByIndex(0)
-            info = PYNVML.nvmlDeviceGetMemoryInfo(handle)
-            data["gpu_mem_mb"] = round(info.used / 1024 / 1024, 2)
         except Exception:
-            pass
-    return data
+            return None, "unavailable"
+        for fn_name in (
+            "nvmlDeviceGetComputeRunningProcesses",
+            "nvmlDeviceGetGraphicsRunningProcesses",
+        ):
+            fn = getattr(PYNVML, fn_name, None)
+            if fn is None:
+                continue
+            try:
+                for proc in fn(handle):
+                    if int(getattr(proc, "pid", -1)) == self.pid:
+                        used = getattr(proc, "usedGpuMemory", None)
+                        if used:
+                            return round(used / 1024 / 1024, 2), "process"
+            except Exception:
+                pass
+        try:
+            info = PYNVML.nvmlDeviceGetMemoryInfo(handle)
+            return round(info.used / 1024 / 1024, 2), "device"
+        except Exception:
+            return None, "unavailable"
+
+    def sample(self) -> dict[str, Any]:
+        data: dict[str, Any] = {
+            "cpu_pct": None,
+            "rss_mb": None,
+            "gpu_mem_mb": None,
+            "resource_scope": {
+                "cpu": "process",
+                "rss": "process",
+                "gpu_mem": "unavailable",
+            },
+            "measurement": {
+                "cpu": "cpu_time_delta_over_wall",
+                "rss": "process_rss",
+                "gpu_mem": "process_or_device",
+            },
+        }
+        now = time.perf_counter()
+        cpu_s = self._cpu_seconds()
+        if cpu_s is not None and self.last_cpu_s is not None and self.last_wall is not None:
+            dt = now - self.last_wall
+            if dt > 0:
+                data["cpu_pct"] = round((cpu_s - self.last_cpu_s) / dt * 100, 2)
+        if cpu_s is not None:
+            self.last_cpu_s = cpu_s
+            self.last_wall = now
+        if self.proc is not None:
+            try:
+                data["rss_mb"] = round(self.proc.memory_info().rss / 1024 / 1024, 2)
+            except Exception:
+                pass
+        gpu_mb, gpu_scope = self._gpu_mem()
+        data["gpu_mem_mb"] = gpu_mb
+        data["resource_scope"]["gpu_mem"] = gpu_scope
+        return data
+
+
+def snapshot_resources() -> dict[str, Any]:
+    """Compatibility wrapper; prefer a persistent ``ResourceSampler``."""
+    return ResourceSampler().sample()
 
 
 def now_iso() -> str:
