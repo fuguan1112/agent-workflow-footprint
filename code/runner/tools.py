@@ -31,19 +31,27 @@ FS_MANIFEST: dict[str, Any] = {
 
 
 class ToolRuntime:
-    def __init__(self, workspace: Path):
+    def __init__(self, workspace: Path, allowed: list[str] | None = None):
         self.workspace = Path(workspace).resolve()
         self.workspace.mkdir(parents=True, exist_ok=True)
+        self._manifests: dict[str, dict[str, Any]] = {"fs": FS_MANIFEST}
+        self.allowed = set(self._manifests) if allowed is None else set(allowed)
+        unknown = self.allowed - set(self._manifests)
+        if unknown:
+            raise ValueError(f"unknown tools: {sorted(unknown)}")
 
     def list_tools(self) -> list[dict[str, Any]]:
-        return [FS_MANIFEST]
+        return [
+            manifest for name, manifest in self._manifests.items()
+            if name in self.allowed
+        ]
 
     def call(self, name: str, args: dict[str, Any] | None) -> Observation:
         args = args or {}
-        if name != "fs":
+        if name not in self._manifests or name not in self.allowed:
             return Observation(
                 kind="tool_result", tool=name, status="error",
-                error=f"unknown tool: {name}",
+                error=f"tool not allowed: {name}",
             )
 
         op = str(args.get("op", ""))

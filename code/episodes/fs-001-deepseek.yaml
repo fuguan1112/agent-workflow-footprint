@@ -3,7 +3,7 @@
   "task": "tasks/fs-001/task.json",
   "agent": {
     "kind": "openai",
-    "model": "deepseek-chat",
+    "model": "deepseek-flash",
     "base_url": "https://api.deepseek.com",
     "api_key_env": "DEEPSEEK_API_KEY",
     "temperature": 0.2
@@ -13,6 +13,10 @@
     "max_tool_calls": 8,
     "max_tokens": 20000,
     "max_usd": 0.05
+  },
+  "pricing": {
+    "input_per_1m": 0.28,
+    "output_per_1m": 0.42
   },
   "tools": ["fs"],
   "seed": 0,

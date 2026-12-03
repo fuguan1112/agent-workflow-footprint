@@ -66,9 +66,10 @@ def parse_plan(text: str) -> list[str]:
 class OpenAIAgent:
     """Minimal OpenAI-compatible chat-completions client (stdlib only).
 
-    A 阶段故意保持“一次一个工具调用”；plan_track 任务会先单独要一份计划，
-    再进入 tool-calling 循环。工具结果用 ``role=tool`` 回填，保持 tool_call_id
-    配对，避免 DeepSeek/OpenAI 的 400。
+    A 阶段顺序执行工具调用：模型一次返回多个 tool_calls 时，第一个立即执行，
+    其余排队，每拿到一个结果就按对应 id 回填 ``role=tool``，再返回队列里的下一个；
+    不额外发 LLM 请求，也不重复记 llm_call。plan_track 任务会先单独要一份计划，
+    再进入 tool-calling 循环。
     """
 
     def __init__(self, cfg: dict[str, Any], tools: list[dict[str, Any]], plan_track: bool = False):
@@ -82,6 +83,9 @@ class OpenAIAgent:
         self.messages: list[dict[str, Any]] = []
         self.started = False
         self.pending_tool_call_id: str | None = None
+        # 模型一次返回多个 tool_calls 时，第一个立即执行，其余排队；
+        # 每拿到一个 tool 结果就回填一条 role=tool，再返回队列里的下一个。
+        self.pending_calls: list[dict[str, Any]] = []
         self.last_usage: dict[str, Any] = {}
 
     def _schemas(self) -> list[dict[str, Any]]:
@@ -151,6 +155,29 @@ class OpenAIAgent:
             model=self.model,
         )
 
+    def _action_from_call(
+        self,
+        call: dict[str, Any],
+        *,
+        first: bool,
+        latency_ms: float,
+        usage: dict[str, Any],
+    ) -> Action:
+        fn = call["function"]
+        try:
+            args = json.loads(fn.get("arguments") or "{}")
+        except json.JSONDecodeError:
+            args = {"_raw": fn.get("arguments", "")}
+        self.pending_tool_call_id = call.get("id")
+        return Action(
+            kind="tool_call",
+            tool=fn["name"],
+            args=args,
+            usage=usage if first else None,
+            latency_ms=latency_ms if first else 0.0,
+            model=self.model if first else None,
+        )
+
     def act(self, obs: Observation) -> Action:
         if not self.started:
             self.messages = [
@@ -168,37 +195,40 @@ class OpenAIAgent:
         else:
             self.messages.append({"role": "user", "content": f"observation:\n{obs.content}"})
 
+        # 上一轮 assistant 消息里还有没执行的 tool_calls：按顺序逐个返回，
+        # 不再发新的 LLM 请求，也不重复记 llm_call。
+        if self.pending_calls:
+            return self._action_from_call(
+                self.pending_calls.pop(0), first=False, latency_ms=0.0, usage={},
+            )
+
         if not self.plan_done:
             return self._plan()
 
         body = {
             "model": self.model,
             "messages": self.messages,
-            "tools": self._schemas(),
-            "tool_choice": "auto",
             "temperature": self.cfg.get("temperature", 0.2),
         }
+        if self.tools:
+            body["tools"] = self._schemas()
+            body["tool_choice"] = "auto"
+
         data, latency_ms = self._post(body)
         message = data["choices"][0]["message"]
         usage = data.get("usage") or {}
         self.last_usage = usage
 
         if message.get("tool_calls"):
-            call = message["tool_calls"][0]
-            fn = call["function"]
-            try:
-                args = json.loads(fn.get("arguments") or "{}")
-            except json.JSONDecodeError:
-                args = {"_raw": fn.get("arguments", "")}
+            calls = message["tool_calls"]
             self.messages.append({
                 "role": "assistant",
                 "content": message.get("content") or "",
-                "tool_calls": message["tool_calls"],
+                "tool_calls": calls,
             })
-            self.pending_tool_call_id = call.get("id")
-            return Action(
-                kind="tool_call", tool=fn["name"], args=args,
-                usage=usage, latency_ms=latency_ms, model=self.model,
+            self.pending_calls = list(calls[1:])
+            return self._action_from_call(
+                calls[0], first=True, latency_ms=latency_ms, usage=usage,
             )
 
         answer = message.get("content", "") or ""

@@ -31,7 +31,8 @@ copy .env.example .env
 # 编辑 .env，填 DEEPSEEK_API_KEY
 ```
 
-`.env` 已被 git 忽略。模型默认 `deepseek-chat`，走 OpenAI 兼容接口。
+`.env` 已被 git 忽略。模型以 episode yaml 的 `agent.model` 为准（这样每次实验的模型可复现）；
+`.env` 里的 `DEEPSEEK_MODEL` 只在 yaml 没写 `model` 时兜底。当前 `fs-001-deepseek.yaml` 用 `deepseek-flash`。
 
 ## 跑
 
@@ -54,6 +55,19 @@ cd code
 .venv\Scripts\python.exe -m unittest discover -s tests -v
 ```
 
+## 预算与工具白名单
+
+- 工具白名单来自 `task.json` 的 `tools`；`episode.tools` 只做一致性检查，不再被忽略。
+  `ToolRuntime` 会拒绝白名单外的工具，agent 也只看到白名单内的 schema。
+- `limits.max_usd` 需要 episode 里的 `pricing` 才能折算：
+  ```json
+  "pricing": {"input_per_1m": 0.28, "output_per_1m": 0.42}
+  ```
+  这是按 DeepSeek 公开价填的示例，价格变了改这里。没有 `pricing` 时写
+  `budget_unenforced` 事件、`run_meta.cost_usd=null`，不会假装已经控住美元预算。
+- `max_steps` / `max_tool_calls` / `max_tokens` / `max_usd` 任一耗尽都会写
+  `budget_exhausted`（带 `reason`），不会静默结束。
+
 ## 产物
 
 每次运行写到 `code/runs/<episode_id>/`（已 git 忽略）：
@@ -64,7 +78,7 @@ runs/fs-001-scripted-01/
   plan.json         # 计划轨（plan_track=true 的任务必填）
   trace.jsonl       # 唯一事实源：plan / tool_call / submit / eval 事件
   eval.json         # 判分结果
-  run_meta.json     # host_id/host_role/env_hash/limits/模型
+  run_meta.json     # host_id/host_role/env_hash/tools/limits/token/cost/pricing/error
 ```
 
 `trace.jsonl` 的 `tool_call` 节点带：`latency_ms`、`bytes_in/out`、`cpu_pct`、`rss_mb`、
@@ -77,7 +91,7 @@ code/
   runner/           # 薄 runner：编排器/agent/tools/observe/eval
   tasks/fs-001/     # 任务合同 + 初始 workspace（sales.csv）
   episodes/         # 运行配置（scripted / deepseek）+ 脚本化动作
-  tests/            # 合同冒烟测试 + mocked OpenAI 路径
+  tests/            # 冒烟 + mocked OpenAI + 多工具/白名单/预算/异常
   .vscode/          # 解释器与编码设置
   requirements.txt
   .env.example
