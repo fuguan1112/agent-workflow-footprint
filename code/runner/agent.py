@@ -6,6 +6,7 @@ import json
 import os
 import re
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 from typing import Any
@@ -72,11 +73,22 @@ class OpenAIAgent:
     再进入 tool-calling 循环。
     """
 
-    def __init__(self, cfg: dict[str, Any], tools: list[dict[str, Any]], plan_track: bool = False):
+    RETRYABLE_STATUS = frozenset({429, 500, 502, 503, 504})
+
+    def __init__(
+        self,
+        cfg: dict[str, Any],
+        tools: list[dict[str, Any]],
+        plan_track: bool = False,
+        seed: int | None = None,
+    ):
         self.cfg = cfg
         self.tools = tools
         self.plan_track = plan_track
         self.plan_done = not plan_track
+        self.seed = seed
+        self.seed_sent = False
+        self.last_response_meta: dict[str, Any] = {}
         self.model = cfg.get("model", os.environ.get("DEEPSEEK_MODEL", "deepseek-chat"))
         self.base_url = str(cfg.get("base_url", os.environ.get("DEEPSEEK_BASE_URL", "https://api.deepseek.com"))).rstrip("/")
         self.api_key_env = cfg.get("api_key_env", "DEEPSEEK_API_KEY")
@@ -111,18 +123,56 @@ class OpenAIAgent:
             text += " This task requires a short plan before any tool call."
         return text
 
+    def _body(self, **extra: Any) -> dict[str, Any]:
+        """Build a request body; ``seed`` is an optional sampling hint."""
+        body: dict[str, Any] = {
+            "model": self.model,
+            "messages": self.messages,
+            "temperature": self.cfg.get("temperature", 0.2),
+        }
+        if self.seed is not None:
+            body["seed"] = self.seed
+            self.seed_sent = True
+        body.update(extra)
+        return body
+
+    def _response_meta(self, data: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "request_id": data.get("id"),
+            "response_model": data.get("model"),
+            "system_fingerprint": data.get("system_fingerprint"),
+        }
+
     def _post(self, body: dict[str, Any]) -> tuple[dict[str, Any], float]:
         key = os.environ.get(self.api_key_env, "")
         if not key:
             raise RuntimeError(f"missing API key: {self.api_key_env}")
-        request = urllib.request.Request(
-            f"{self.base_url}/chat/completions",
-            data=json.dumps(body).encode("utf-8"),
-            headers={"Content-Type": "application/json", "Authorization": f"Bearer {key}"},
-        )
+        payload = json.dumps(body).encode("utf-8")
+        url = f"{self.base_url}/chat/completions"
+        raw: bytes | None = None
         t0 = time.perf_counter()
-        with urllib.request.urlopen(request, timeout=120) as response:
-            data = json.loads(response.read().decode("utf-8"))
+        for attempt in range(3):
+            request = urllib.request.Request(
+                url,
+                data=payload,
+                headers={"Content-Type": "application/json", "Authorization": f"Bearer {key}"},
+            )
+            try:
+                with urllib.request.urlopen(request, timeout=120) as response:
+                    raw = response.read()
+                break
+            except urllib.error.HTTPError as exc:
+                # HTTPError must be caught before URLError (it is a subclass).
+                if exc.code not in self.RETRYABLE_STATUS or attempt == 2:
+                    raise
+                time.sleep(0.5 * (2 ** attempt))
+            except (urllib.error.URLError, TimeoutError, ConnectionError):
+                if attempt == 2:
+                    raise
+                time.sleep(0.5 * (2 ** attempt))
+        if raw is None:  # pragma: no cover - loop either breaks or raises
+            raise RuntimeError("request failed without a response")
+        data = json.loads(raw.decode("utf-8"))
         return data, round((time.perf_counter() - t0) * 1000, 2)
 
     def _plan(self) -> Action:
@@ -134,18 +184,16 @@ class OpenAIAgent:
                 "with 3-6 concrete steps. Do not call a tool yet."
             ),
         })
-        body = {
-            "model": self.model,
-            "messages": self.messages,
-            "temperature": self.cfg.get("temperature", 0.2),
-            "max_tokens": 500,
-        }
+        body = self._body(max_tokens=int(self.cfg.get("plan_max_tokens", 500)))
         data, latency_ms = self._post(body)
         message = data["choices"][0]["message"]
+        if message.get("tool_calls"):
+            raise RuntimeError("plan request returned tool_calls; expected a JSON plan")
         content = message.get("content") or ""
         self.messages.append({"role": "assistant", "content": content})
         usage = data.get("usage") or {}
         self.last_usage = usage
+        self.last_response_meta = self._response_meta(data)
         self.plan_done = True
         return Action(
             kind="plan",
@@ -153,6 +201,7 @@ class OpenAIAgent:
             usage=usage,
             latency_ms=latency_ms,
             model=self.model,
+            **self.last_response_meta,
         )
 
     def _action_from_call(
@@ -162,6 +211,7 @@ class OpenAIAgent:
         first: bool,
         latency_ms: float,
         usage: dict[str, Any],
+        response_meta: dict[str, Any] | None = None,
     ) -> Action:
         fn = call["function"]
         try:
@@ -169,6 +219,7 @@ class OpenAIAgent:
         except json.JSONDecodeError:
             args = {"_raw": fn.get("arguments", "")}
         self.pending_tool_call_id = call.get("id")
+        meta = response_meta or {}
         return Action(
             kind="tool_call",
             tool=fn["name"],
@@ -176,6 +227,9 @@ class OpenAIAgent:
             usage=usage if first else None,
             latency_ms=latency_ms if first else 0.0,
             model=self.model if first else None,
+            request_id=meta.get("request_id") if first else None,
+            response_model=meta.get("response_model") if first else None,
+            system_fingerprint=meta.get("system_fingerprint") if first else None,
         )
 
     def act(self, obs: Observation) -> Action:
@@ -205,19 +259,18 @@ class OpenAIAgent:
         if not self.plan_done:
             return self._plan()
 
-        body = {
-            "model": self.model,
-            "messages": self.messages,
-            "temperature": self.cfg.get("temperature", 0.2),
-        }
+        extra: dict[str, Any] = {"max_tokens": int(self.cfg.get("max_tokens", 2048))}
         if self.tools:
-            body["tools"] = self._schemas()
-            body["tool_choice"] = "auto"
+            extra["tools"] = self._schemas()
+            extra["tool_choice"] = "auto"
+        body = self._body(**extra)
 
         data, latency_ms = self._post(body)
         message = data["choices"][0]["message"]
         usage = data.get("usage") or {}
         self.last_usage = usage
+        response_meta = self._response_meta(data)
+        self.last_response_meta = response_meta
 
         if message.get("tool_calls"):
             calls = message["tool_calls"]
@@ -229,14 +282,28 @@ class OpenAIAgent:
             self.pending_calls = list(calls[1:])
             return self._action_from_call(
                 calls[0], first=True, latency_ms=latency_ms, usage=usage,
+                response_meta=response_meta,
             )
 
         answer = message.get("content", "") or ""
         self.messages.append({"role": "assistant", "content": answer})
-        return Action(kind="submit", answer=answer, usage=usage, latency_ms=latency_ms, model=self.model)
+        return Action(
+            kind="submit",
+            answer=answer,
+            usage=usage,
+            latency_ms=latency_ms,
+            model=self.model,
+            **response_meta,
+        )
 
 
-def make_agent(cfg: dict[str, Any], tools: list[dict[str, Any]], root: Path, plan_track: bool = False):
+def make_agent(
+    cfg: dict[str, Any],
+    tools: list[dict[str, Any]],
+    root: Path,
+    plan_track: bool = False,
+    seed: int | None = None,
+):
     kind = cfg.get("kind", "scripted")
     if kind == "scripted":
         script = Path(cfg["script"])
@@ -244,5 +311,5 @@ def make_agent(cfg: dict[str, Any], tools: list[dict[str, Any]], root: Path, pla
             script = root / script
         return ScriptedAgent(script)
     if kind == "openai":
-        return OpenAIAgent(cfg, tools, plan_track=plan_track)
+        return OpenAIAgent(cfg, tools, plan_track=plan_track, seed=seed)
     raise ValueError(f"unknown agent kind: {kind!r}")

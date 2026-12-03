@@ -55,6 +55,12 @@ cd code
 .venv\Scripts\python.exe -m unittest discover -s tests -v
 ```
 
+测试要在 `code/` 下跑：用例会用相对路径的 `tests/_tmp_*` 目录，换目录会找不到脚本。
+
+双机口径：`RUNNER_HOST_ID`（默认 `win-local`）和 `RUNNER_MEASUREMENT_LOCATION`（默认 `local_baremetal`）可覆盖
+episode 的 `host` 配置；在 AutoDL 上跑时设成 `cloud_vm`，资源字段记 `null`，不要和本地数据混在一起。
+`llm_call` 按逻辑请求计：429/5xx 的 HTTP 重试不单独记一条，重试耗时算在该请求的 `latency_ms` 里。
+
 ## 预算与工具白名单
 
 - 工具白名单来自 `task.json` 的 `tools`；`episode.tools` 只做一致性检查，不再被忽略。
@@ -67,13 +73,18 @@ cd code
   `budget_unenforced` 事件、`run_meta.cost_usd=null`，不会假装已经控住美元预算。
 - `max_steps` / `max_tool_calls` / `max_tokens` / `max_usd` 任一耗尽都会写
   `budget_exhausted`（带 `reason`），不会静默结束。
+- `task.json` 的 `budget` 是上限，`episode.limits` 只能收紧：同键取较小值，`0`/`null`
+  视为“未配置”，实际生效值与来源记在 `run_meta.limits` / `run_meta.limits_sources`。
+- 工具调用前按 manifest 的 `input_schema` 校验必填字段、类型与枚举；不合格的调用返回
+  `status=error`，不会执行。工具报错会以 `tool_error` 观察回灌给 agent，运行继续
+  （仍受 `max_steps` / `max_tool_calls` 约束），不再直接结束 episode。
 
 ## 路径、状态与复现
 
 - `episode_id` 只接受普通名字：含 `/`、`\`、`..`、Windows 保留名（`CON`/`NUL`/`COM1` 等）会直接报错，不会拼出 `runs/` 之外的目录。
 - `ToolRuntime.reset()` 从任务初始状态恢复 workspace；`snapshot()` 返回文件数 + 内容摘要（path+size 的 sha256），`run_meta.workspace_start/end` 各记一次。
 - `permissions` 可收窄工具操作（例如 `{"fs": {"ops": ["list", "read"]}}`），`side_effect=read` 的工具永远不能写；`require_approval` 的操作需要构造 `ToolRuntime(..., approver=...)`，默认拒绝。
-- `run_meta` 记 `seed`、`task_hash`、`episode_hash`、`model`、`model_version`、`tool_versions`、`pricing`、`workspace_start/end`。`model_version=null` 表示 provider 没暴露不可变 build id，不猜。
+- `run_meta` 记 `seed`/`seed_sent`/`seed_effective`、`task_hash`、`episode_hash`、`model`、`model_version`、`request_ids`、`tool_versions`、`pricing`、`llm_calls`、`workspace_start/end`。`seed` 只作为采样提示发给 provider，`seed_effective=false` 表示不承诺可复现；`model_version` 取响应的 `system_fingerprint` 或 `model`，provider 没给时为 `null`，不猜。
 - 资源采样是进程级：`cpu_pct` 是“进程 CPU 时间增量 / wall time”（单核百分比，可能 >100）；`rss_mb` 是进程 RSS；`gpu_mem_mb` 优先取进程显存，NVML 不可用时为 `null`，`resource_scope.gpu_mem` 写 `process/device/unavailable`。
 
 ## 产物
@@ -84,13 +95,19 @@ cd code
 runs/fs-001-scripted-01/
   workspace/        # 该 episode 的隔离世界：data/、out/
   plan.json         # 计划轨（plan_track=true 的任务必填）
-  trace.jsonl       # 唯一事实源：plan / tool_call / submit / eval 事件
+  trace.jsonl       # 唯一事实源：episode_start / plan / llm_call / tool_call / submit / eval 事件
   eval.json         # 判分结果
-  run_meta.json     # host_id/host_role/env_hash/tools/limits/token/cost/pricing/error
+  run_meta.json     # host_id/host_role/env_hash/tools/limits/token/cost/pricing/llm_calls/error
 ```
 
 `trace.jsonl` 的 `tool_call` 节点带：`latency_ms`、`bytes_in/out`、`cpu_pct`、`rss_mb`、
 `gpu_mem_mb`、`exec_mode`、`measurement_location`、`env_hash`。测不到的值是 `null`，不是 `0`。
+
+`llm_call` 每个真实 provider 请求一条（plan、每批 `tool_calls`、submit），带 `request_id`、
+`model`、`model_version`、`usage`、`latency_ms`；`cost_usd` 是本次调用的增量，
+`cost_usd_cumulative` 是累计。因此 `Σllm_call.usage.total_tokens == run_meta.tokens`、
+`round(Σllm_call.cost_usd, 6) == run_meta.cost_usd`，`run_meta.llm_calls` 等于请求数。
+预算拦截前的那次请求也会留节点，token/成本不会漏账。
 
 ## 目录
 
@@ -99,7 +116,7 @@ code/
   runner/           # 薄 runner：编排器/agent/tools/observe/eval
   tasks/fs-001/     # 任务合同 + 初始 workspace（sales.csv）
   episodes/         # 运行配置（scripted / deepseek）+ 脚本化动作
-  tests/            # 冒烟 + mocked OpenAI + 多工具/白名单/预算/异常
+  tests/            # 冒烟 + mocked OpenAI + 多工具/白名单/预算/异常 + 审计回归（29 条）
   .vscode/          # 解释器与编码设置
   requirements.txt
   .env.example

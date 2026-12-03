@@ -31,6 +31,65 @@ FS_MANIFEST: dict[str, Any] = {
     "source": "local_python",
 }
 
+TOOL_MANIFESTS: dict[str, dict[str, Any]] = {"fs": FS_MANIFEST}
+
+_TYPE_CHECKS: dict[str, Callable[[Any], bool]] = {
+    "object": lambda value: isinstance(value, dict),
+    "array": lambda value: isinstance(value, list),
+    "string": lambda value: isinstance(value, str),
+    "integer": lambda value: isinstance(value, int) and not isinstance(value, bool),
+    "number": lambda value: isinstance(value, (int, float)) and not isinstance(value, bool),
+    "boolean": lambda value: isinstance(value, bool),
+}
+
+
+def _schema_error(schema: dict[str, Any], args: Any) -> str | None:
+    """Validate the stage-A JSON-schema subset: required, type and enum."""
+    if not isinstance(args, dict):
+        return "arguments must be a JSON object"
+    for key in schema.get("required", []):
+        if key not in args:
+            return f"missing required field: {key}"
+    for key, value in args.items():
+        spec = (schema.get("properties") or {}).get(key)
+        if not spec:
+            continue
+        expected = spec.get("type")
+        check = _TYPE_CHECKS.get(expected) if expected else None
+        if check is not None and not check(value):
+            return f"field {key!r} must be {expected}"
+        enum = spec.get("enum")
+        if enum is not None and value not in enum:
+            return f"field {key!r} must be one of {enum}"
+    return None
+
+
+def snapshot_dir(root: str | Path) -> dict[str, Any]:
+    """Fingerprint a directory even when no ToolRuntime was constructed."""
+    base = Path(root)
+    if not base.exists():
+        return {"files": 0, "digest": hashlib.sha256(b"").hexdigest()[:16], "paths": []}
+    files: list[dict[str, Any]] = []
+    digest = hashlib.sha256()
+    for path in sorted(base.rglob("*")):
+        if not path.is_file():
+            continue
+        rel = path.relative_to(base).as_posix()
+        stat = path.stat()
+        size = stat.st_size
+        if size <= 5_000_000:
+            content_sig = hashlib.sha256(path.read_bytes()).hexdigest()[:16]
+        else:
+            content_sig = f"size:{size}:mtime_ns:{stat.st_mtime_ns}"
+        files.append({"path": rel, "size": size, "sha256": content_sig})
+        digest.update(f"{rel}\t{size}\t{content_sig}\n".encode("utf-8"))
+    return {
+        "files": len(files),
+        "digest": digest.hexdigest()[:16],
+        "paths": [row["path"] for row in files[:50]],
+    }
+
+
 SideEffect = str
 Approver = Callable[[str, str, dict[str, Any]], bool]
 
@@ -101,7 +160,21 @@ class ToolRuntime:
                 error=f"tool not allowed: {name}",
             )
 
+        schema_error = _schema_error(self._manifests[name].get("input_schema") or {}, args)
+        if schema_error:
+            return Observation(
+                kind="tool_result", tool=name, status="error",
+                error=f"invalid args for {name}: {schema_error}",
+                meta={"op": args.get("op"), "path": args.get("path")},
+            )
+
         op = str(args.get("op", ""))
+        if op == "write" and "content" not in args:
+            return Observation(
+                kind="tool_result", tool=name, status="error",
+                error=f"invalid args for {name}: field 'content' is required when op='write'",
+                meta={"op": op, "path": args.get("path")},
+            )
         if op not in self._allowed_ops(name):
             return Observation(
                 kind="tool_result", tool=name, status="error",

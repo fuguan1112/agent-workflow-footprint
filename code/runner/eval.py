@@ -25,7 +25,16 @@ class Evaluator:
                     "passed": False,
                     "detail": f"{type(exc).__name__}: {exc}",
                 })
-        total = len(results) or 1
+        if not results:
+            # An empty success_check proves nothing; do not report it as pass.
+            return {
+                "status": "no_checks",
+                "score": 0.0,
+                "checks": [],
+                "error": "",
+                "duration_ms": round((time.perf_counter() - t0) * 1000, 2),
+            }
+        total = len(results)
         passed = sum(1 for item in results if item["passed"])
         return {
             "status": "pass" if passed == total else "fail",

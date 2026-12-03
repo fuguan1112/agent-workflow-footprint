@@ -19,6 +19,9 @@ class Action:
     usage: dict[str, Any] | None = None
     latency_ms: float | None = None
     model: str | None = None
+    request_id: str | None = None
+    response_model: str | None = None
+    system_fingerprint: str | None = None
 
 
 @dataclass

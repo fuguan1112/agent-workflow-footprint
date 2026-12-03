@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import shutil
 import time
 from pathlib import Path
@@ -14,7 +15,14 @@ from .config import ROOT, load_config, load_json
 from .episode import Observation
 from .eval import Evaluator
 from .observe import TraceWriter, env_hash
-from .tools import ToolRuntime
+from .tools import TOOL_MANIFESTS, ToolRuntime, snapshot_dir
+
+DEFAULT_LIMITS: dict[str, Any] = {
+    "max_steps": 8,
+    "max_tool_calls": 8,
+    "max_tokens": 0,
+    "max_usd": 0.0,
+}
 
 
 def _copy_initial(source: Path, target: Path) -> None:
@@ -55,13 +63,72 @@ def _validate_episode_id(value: Any) -> str:
         raise ValueError("episode_id must be a plain name")
     if any(ord(ch) < 32 for ch in episode_id):
         raise ValueError("episode_id contains control characters")
-    if any(ch in episode_id for ch in '\\/:*?"<>|'):
+    if any(ch in episode_id for ch in '\\\\/:*?"<>|'):
         raise ValueError("episode_id contains a path separator or reserved character")
     if episode_id.endswith((" ", ".")):
         raise ValueError("episode_id must not end with a space or dot")
+    if len(episode_id) > 100:
+        raise ValueError("episode_id must be at most 100 characters")
     if episode_id.split(".")[0].upper() in _RESERVED_NAMES:
         raise ValueError("episode_id is a reserved Windows device name")
     return episode_id
+
+
+def _unset_limit(value: Any) -> bool:
+    """A limit of None or 0 means "not configured" for budget keys."""
+    if value is None:
+        return True
+    if isinstance(value, bool):
+        return False
+    return isinstance(value, (int, float)) and value == 0
+
+
+def _merge_limits(
+    task_budget: dict[str, Any] | None,
+    episode_limits: dict[str, Any] | None,
+) -> tuple[dict[str, Any], dict[str, str]]:
+    """task.budget is the ceiling; episode.limits may only tighten it.
+
+    Missing values are filled from the other side and numeric values take the
+    smaller of the two.  The chosen source of every key is recorded so a run
+    can be audited without re-reading both configs.
+    """
+    merged: dict[str, Any] = dict(task_budget or {})
+    sources: dict[str, str] = {key: "task" for key in merged}
+    for key, value in (episode_limits or {}).items():
+        if key not in merged:
+            merged[key] = value
+            sources[key] = "episode"
+        elif _unset_limit(merged[key]):
+            merged[key] = value
+            sources[key] = "episode"
+        elif _unset_limit(value):
+            sources[key] = "task"
+        elif isinstance(merged[key], (int, float)) and isinstance(value, (int, float)):
+            merged[key] = min(merged[key], value)
+            sources[key] = "min(task,episode)"
+        else:
+            sources[key] = "task"
+    return merged, sources
+
+
+def _host_settings(host_cfg: dict[str, Any]) -> tuple[str, str, str]:
+    """Environment override > episode.host > local default."""
+    host_id = os.environ.get("RUNNER_HOST_ID") or host_cfg.get("id") or "win-local"
+    location = (
+        os.environ.get("RUNNER_MEASUREMENT_LOCATION")
+        or host_cfg.get("location")
+        or "local_baremetal"
+    )
+    role = host_cfg.get("role") or "measurement"
+    return str(host_id), str(location), str(role)
+
+
+def _int_limit(limits: dict[str, Any], key: str, default: int) -> int:
+    value = limits.get(key, default)
+    if value is None:
+        return default
+    return int(value) or default
 
 
 def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", force: bool = False) -> dict[str, Any]:
@@ -69,6 +136,18 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
     task = load_json(_abs(episode["task"]))
 
     episode_id = _validate_episode_id(episode["episode_id"])
+
+    # task.json is the tool allowlist source; episode.tools only checks consistency.
+    requested = task.get("tools")
+    episode_tools = episode.get("tools")
+    if requested is None:
+        requested = episode_tools
+    if requested is None:
+        requested = []
+    if episode_tools is not None and task.get("tools") is not None and set(episode_tools) != set(task.get("tools")):
+        raise ValueError("task.tools and episode.tools differ")
+    requested = list(dict.fromkeys(str(x) for x in requested))
+
     runs_root = _abs(runs_dir).resolve()
     run_dir = (runs_root / episode_id).resolve()
     if run_dir.parent != runs_root:
@@ -81,49 +160,45 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
 
     workspace = run_dir / "workspace"
     initial_source = _abs(task["initial_state"]["source"])
-    _copy_initial(initial_source, workspace)
 
     trace = TraceWriter(run_dir, episode_id)
     ehash = env_hash()
     seed = int(episode.get("seed", task.get("seed", 0)) or 0)
     agent_cfg = episode.get("agent", {})
     model = agent_cfg.get("model")
-    model_version = agent_cfg.get("model_version")
+    configured_model_version = agent_cfg.get("model_version")
+    resolved_model_version: str | None = configured_model_version
     task_hash = _sha16(task)
     episode_hash = _sha16(episode)
-
-    # task.json 是工具白名单的来源；episode.tools 只做一致性检查，不再被忽略。
-    requested = task.get("tools")
-    episode_tools = episode.get("tools")
-    if requested is None:
-        requested = episode_tools
-    if requested is None:
-        requested = []
-    if episode_tools is not None and task.get("tools") is not None and set(episode_tools) != set(task.get("tools")):
-        raise ValueError("task.tools and episode.tools differ")
-    requested = list(dict.fromkeys(str(x) for x in requested))
-
-    permissions = episode.get("permissions") or task.get("permissions") or {}
-    tools = ToolRuntime(
-        workspace,
-        allowed=requested,
-        initial_source=initial_source,
-        permissions=permissions,
-    )
-    start_snapshot = tools.snapshot()
+    host_id, measurement_location, host_role = _host_settings(episode.get("host") or {})
     plan_track = bool(task.get("plan_track", False))
+    permissions = episode.get("permissions") or task.get("permissions") or {}
 
-    limits = {**task.get("budget", {}), **episode.get("limits", {})}
-    max_steps = int(limits.get("max_steps", 8))
-    max_tool_calls = int(limits.get("max_tool_calls", 8))
+    limits, limits_sources = _merge_limits(task.get("budget"), episode.get("limits"))
+    max_steps = _int_limit(limits, "max_steps", int(DEFAULT_LIMITS["max_steps"]))
+    max_tool_calls = _int_limit(limits, "max_tool_calls", int(DEFAULT_LIMITS["max_tool_calls"]))
     max_tokens = int(limits.get("max_tokens", 0) or 0)
     max_usd = float(limits.get("max_usd", 0) or 0)
+    effective_limits = {
+        **limits,
+        "max_steps": max_steps,
+        "max_tool_calls": max_tool_calls,
+        "max_tokens": max_tokens,
+        "max_usd": max_usd,
+    }
+    for key in DEFAULT_LIMITS:
+        limits_sources.setdefault(key, "default")
 
     pricing = episode.get("pricing") or task.get("pricing") or {}
     input_price = float(pricing.get("input_per_1m", 0) or 0)
     output_price = float(pricing.get("output_per_1m", 0) or 0)
     pricing_known = bool(pricing) and (input_price > 0 or output_price > 0)
     budget_enforced = not (max_usd > 0 and not pricing_known)
+
+    tool_versions = {
+        name: str((TOOL_MANIFESTS.get(name) or {}).get("version", "unknown"))
+        for name in requested
+    }
 
     plan: dict[str, Any] | None = None
     plan_written = False
@@ -133,23 +208,79 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
     prompt_tokens = 0
     completion_tokens = 0
     cost_usd = 0.0
+    llm_calls = 0
+    request_ids: list[str] = []
     status = "running"
     last_node: str | None = None
     error: dict[str, Any] | None = None
+    tools: ToolRuntime | None = None
+    agent = None
+    start_snapshot: dict[str, Any] = {}
+    seed_sent = False
+
+    def emit_llm_call(action: Any, step_no: int, parent_id: str | None, delta_cost: float) -> bool:
+        """Write one llm_call per real provider request (plan/tool batch/submit).
+
+        Returns True when the action actually came from a model.  Queued
+        tool_calls carry no model and are not separate requests.
+        """
+        nonlocal llm_calls, cost_usd, resolved_model_version
+        if not getattr(action, "model", None):
+            return False
+        llm_calls += 1
+        request_id = getattr(action, "request_id", None)
+        if request_id:
+            request_ids.append(request_id)
+        response_model = getattr(action, "response_model", None)
+        fingerprint = getattr(action, "system_fingerprint", None)
+        version = fingerprint or response_model
+        if resolved_model_version is None and version:
+            resolved_model_version = version
+        if pricing_known:
+            cost_usd += round(delta_cost, 9)
+        trace.write({
+            "type": "llm_call",
+            "step_id": step_no,
+            "node_id": f"l{step_no}",
+            "parent_id": parent_id,
+            "model": action.model,
+            "model_version": version,
+            "response_model": response_model,
+            "system_fingerprint": fingerprint,
+            "request_id": request_id,
+            "latency_ms": action.latency_ms,
+            "usage": action.usage,
+            "flops_est": None,
+            "flops_method": None,
+            "cost_usd": round(delta_cost, 9) if pricing_known else None,
+            "cost_usd_cumulative": round(cost_usd, 9) if pricing_known else None,
+            "exec_mode": "provider_api",
+            "measurement_location": measurement_location,
+            "env_hash": ehash,
+            "status": "ok",
+        })
+        return True
 
     trace.write({
         "type": "episode_start",
         "task_id": task["task_id"],
         "agent_kind": episode["agent"].get("kind", "scripted"),
         "model": model,
-        "model_version": model_version,
+        "model_version": configured_model_version,
         "seed": seed,
         "task_hash": task_hash,
         "episode_hash": episode_hash,
+        "host_id": host_id,
+        "host_role": host_role,
+        "measurement_location": measurement_location,
         "tools": requested,
-        "tool_versions": tools.tool_versions(),
+        "tool_versions": tool_versions,
         "env_hash": ehash,
-        "measurement_location": "local_baremetal",
+        "plan_track": plan_track,
+        "limits": effective_limits,
+        "pricing": pricing if pricing_known else None,
+        "permissions": permissions,
+        "llm_calls": 0,
     })
     if max_usd > 0 and not pricing_known:
         trace.write({
@@ -161,7 +292,15 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
     obs = Observation(kind="task", content=task["prompt"])
 
     try:
-        agent = make_agent(episode["agent"], tools.list_tools(), ROOT, plan_track=plan_track)
+        _copy_initial(initial_source, workspace)
+        tools = ToolRuntime(
+            workspace,
+            allowed=requested,
+            initial_source=initial_source,
+            permissions=permissions,
+        )
+        start_snapshot = tools.snapshot()
+        agent = make_agent(episode["agent"], tools.list_tools(), ROOT, plan_track=plan_track, seed=seed)
         while step < max_steps:
             step += 1
             t0 = time.perf_counter()
@@ -175,8 +314,11 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
             completion_tokens += ct
             if action.usage:
                 tokens += int(usage.get("total_tokens", 0) or (pt + ct))
-            if pricing_known:
-                cost_usd += pt / 1_000_000 * input_price + ct / 1_000_000 * output_price
+            call_cost = pt / 1_000_000 * input_price + ct / 1_000_000 * output_price
+
+            # Every real API request is traced, including calls that trip a
+            # budget limit below; llm_call is the only place token/cost lives.
+            emit_llm_call(action, step, last_node, call_cost)
 
             if max_tokens and tokens > max_tokens:
                 trace.write({
@@ -221,6 +363,8 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
                 continue
 
             if action.kind == "submit":
+                if plan_track and not plan_written:
+                    raise RuntimeError("plan_track requires plan.json before submit")
                 trace.write({
                     "type": "submit", "step_id": step, "node_id": f"n{step}",
                     "parent_id": last_node, "payload": action.answer,
@@ -242,15 +386,6 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
                     status = "budget_exhausted"
                     break
 
-                if action.model:
-                    trace.write({
-                        "type": "llm_call", "step_id": step, "node_id": f"l{step}",
-                        "model": action.model, "latency_ms": action.latency_ms,
-                        "usage": action.usage, "flops_est": None, "flops_method": None,
-                        "cost_usd": round(cost_usd, 6) if pricing_known else None,
-                        "status": "ok",
-                    })
-
                 tool_calls += 1
                 obs = tools.call(action.tool or "", action.args)
                 trace.write({
@@ -269,7 +404,7 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
                     "gpu_mem_mb": obs.gpu_mem_mb,
                     "resource_scope": obs.resource_scope,
                     "exec_mode": "local_deterministic",
-                    "measurement_location": "local_baremetal",
+                    "measurement_location": measurement_location,
                     "env_hash": ehash,
                     "error": obs.error,
                     "content_len": len(obs.content),
@@ -277,8 +412,15 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
                 })
                 last_node = f"n{step}"
                 if obs.status != "ok":
-                    status = "tool_error"
-                    break
+                    # A failed tool is an observation, not a dead episode: the
+                    # agent gets the error and may repair its call.
+                    obs = Observation(
+                        kind="tool_error",
+                        content=obs.content,
+                        error=obs.error,
+                        status=obs.status,
+                    )
+                    continue
                 obs = Observation(kind="tool_result", content=obs.content, error=obs.error)
                 continue
 
@@ -325,46 +467,65 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
                 "duration_ms": 0.0,
             }
 
+    plan_present = (run_dir / "plan.json").exists()
     evaluation.update({
         "task_id": task["task_id"],
         "episode_id": episode_id,
-        "plan_present": (run_dir / "plan.json").exists(),
+        "plan_present": plan_present,
         "status_detail": status,
     })
     (run_dir / "eval.json").write_text(
         json.dumps(evaluation, ensure_ascii=False, indent=2), encoding="utf-8",
     )
 
-    end_snapshot = tools.snapshot()
+    seed_sent = bool(getattr(agent, "seed_sent", False)) if agent is not None else False
+    end_snapshot = tools.snapshot() if tools is not None else snapshot_dir(workspace)
     meta = {
         "episode_id": episode_id,
         "task_id": task["task_id"],
         "seed": seed,
+        "seed_sent": seed_sent,
+        "seed_effective": False,
+        "seed_note": (
+            "seed sent as a sampling hint; the provider does not guarantee "
+            "deterministic repetition"
+            if seed_sent
+            else "no provider request carried a seed; this run is not reproducible via seed"
+        ),
         "task_hash": task_hash,
         "episode_hash": episode_hash,
-        "host_id": "win-local",
-        "host_role": "measurement",
-        "measurement_location": "local_baremetal",
+        "host_id": host_id,
+        "host_role": host_role,
+        "measurement_location": measurement_location,
         "env_hash": ehash,
         "model": model,
-        "model_version": model_version,
-        "model_version_note": "null = provider did not expose an immutable build id",
+        "model_version": resolved_model_version,
+        "model_version_note": (
+            "from provider system_fingerprint or response.model"
+            if resolved_model_version
+            else "null = provider did not expose an immutable build id"
+        ),
+        "request_ids": request_ids,
         "temperature": agent_cfg.get("temperature"),
-        "tool_versions": tools.tool_versions(),
+        "tool_versions": tool_versions,
         "agent": episode["agent"],
         "tools": requested,
-        "limits": limits,
+        "limits": effective_limits,
+        "limits_sources": limits_sources,
         "steps": step,
         "tool_calls": tool_calls,
+        "llm_calls": llm_calls,
         "tokens": tokens,
         "prompt_tokens": prompt_tokens,
         "completion_tokens": completion_tokens,
         "cost_usd": round(cost_usd, 6) if pricing_known else None,
         "pricing": pricing if pricing_known else None,
         "budget_enforced": budget_enforced,
-        "plan_present": plan_written,
+        "plan_present": plan_present,
         "workspace_start": start_snapshot,
         "workspace_end": end_snapshot,
+        "network_rtt_ms": None,
+        "sampling_overhead_ms": None,
         "resource_measurement": {
             "cpu": "process cpu_time delta / wall time, percent of one core",
             "rss": "process RSS",
@@ -380,6 +541,9 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
         "type": "episode_end", "status": status,
         "eval_status": evaluation["status"], "score": evaluation["score"],
         "error_class": error["error_class"] if error else None,
+        "llm_calls": llm_calls,
+        "tokens": tokens,
+        "cost_usd": round(cost_usd, 6) if pricing_known else None,
     })
 
     return {
@@ -388,6 +552,7 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
         "eval": evaluation,
         "steps": step,
         "tool_calls": tool_calls,
+        "llm_calls": llm_calls,
         "tokens": tokens,
         "cost_usd": round(cost_usd, 6) if pricing_known else None,
         "error": error,
