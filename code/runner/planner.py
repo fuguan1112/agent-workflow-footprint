@@ -1,0 +1,339 @@
+"""Independent planner track.
+
+The planner sees only the task prompt, tool manifests and budget.  It never sees
+success checks, fixture answers or evaluation details, so its plan can be
+compared with execution without leaking the expected result.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import time
+import urllib.error
+import urllib.request
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import Any
+
+from .agent import _strip_fence
+
+
+class PlannerError(RuntimeError):
+    """Planner could not produce a usable plan."""
+
+
+class PlanParseError(PlannerError):
+    """Planner returned text that is not a valid plan object."""
+
+
+def _canonical(value: Any) -> str:
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, default=str)
+
+
+def _sha16(value: Any) -> str:
+    return hashlib.sha256(_canonical(value).encode("utf-8")).hexdigest()[:16]
+
+
+def _now_iso() -> str:
+    return datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+def _string_list(value: Any) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    return [str(item).strip() for item in value if str(item).strip()]
+
+
+def normalize_plan(
+    raw: Any,
+    *,
+    task_id: str,
+    plan_id: str,
+    source: str,
+    assumptions: list[str] | None = None,
+    allowed_tools: set[str] | None = None,
+) -> dict[str, Any]:
+    """Turn a planner response into the plan.json schema.
+
+    String steps are accepted as a fallback and chained; object steps keep their
+    explicit depends_on.  Unknown step tools are rejected so a hallucinated
+    tool cannot silently enter the plan.
+    """
+    if isinstance(raw, dict):
+        items = raw.get("steps") or raw.get("plan")
+        raw_assumptions = raw.get("assumptions")
+    else:
+        items = raw
+        raw_assumptions = None
+    if not isinstance(items, list) or not items:
+        raise PlanParseError("plan object has no non-empty steps array")
+
+    steps: list[dict[str, Any]] = []
+    used_ids: set[str] = set()
+    for index, item in enumerate(items):
+        if isinstance(item, str):
+            step = {"action": item.strip()}
+        elif isinstance(item, dict):
+            step = dict(item)
+        else:
+            raise PlanParseError(f"step {index} is not an object or string")
+
+        raw_id = str(step.get("id") or f"s{index + 1}").strip()
+        step_id = raw_id if raw_id and raw_id not in used_ids else f"s{index + 1}"
+        while step_id in used_ids:
+            step_id = f"s{len(used_ids) + 1}"
+        used_ids.add(step_id)
+
+        tool = step.get("tool")
+        if tool is not None:
+            tool = str(tool).strip() or None
+        if tool and allowed_tools is not None and tool not in allowed_tools:
+            raise PlanParseError(f"step {step_id} uses unknown tool: {tool}")
+
+        args = step.get("args")
+        if args is None:
+            args = {}
+        if not isinstance(args, dict):
+            raise PlanParseError(f"step {step_id}.args must be an object")
+
+        depends = step.get("depends_on")
+        if depends is None:
+            depends = []
+        depends_on = _string_list(depends)
+        for parent in depends_on:
+            if parent not in used_ids:
+                raise PlanParseError(f"step {step_id} depends on unknown step: {parent}")
+
+        action = step.get("action") or step.get("description") or step.get("expected_output")
+        if not isinstance(action, str) or not action.strip():
+            action = f"step {index + 1}"
+        steps.append({
+            "id": step_id,
+            "action": action.strip(),
+            "tool": tool,
+            "args": args,
+            "depends_on": depends_on,
+            "expected_output": str(step.get("expected_output") or ""),
+            "success_criteria": str(step.get("success_criteria") or ""),
+        })
+
+    if all(not step["depends_on"] for step in steps) and len(steps) > 1:
+        for index in range(1, len(steps)):
+            steps[index]["depends_on"] = [steps[index - 1]["id"]]
+
+    edges = [[parent, step["id"]] for step in steps for parent in step["depends_on"]]
+    assumptions_out = _string_list(assumptions if assumptions is not None else raw_assumptions)
+    return {
+        "plan_id": plan_id,
+        "task_id": task_id,
+        "source": source,
+        "created_at": _now_iso(),
+        "context_fields": ["prompt", "tools", "budget"],
+        "steps": steps,
+        "edges": edges,
+        "assumptions": assumptions_out,
+        "usage": {"prompt_tokens": 0, "completion_tokens": 0},
+        "cost_usd": 0.0,
+        "parse_retries": 0,
+        "raw_response_hash": "",
+    }
+
+
+@dataclass
+class PlanResult:
+    plan: dict[str, Any]
+    content: str = ""
+    usage: dict[str, Any] = field(default_factory=dict)
+    latency_ms: float = 0.0
+    model: str = ""
+    request_id: str | None = None
+    response_model: str | None = None
+    system_fingerprint: str | None = None
+    cost_usd: float | None = None
+    parse_retries: int = 0
+
+
+class Planner:
+    """OpenAI-compatible planner client (stdlib only)."""
+
+    RETRYABLE_STATUS = frozenset({429, 500, 502, 503, 504})
+
+    def __init__(
+        self,
+        cfg: dict[str, Any],
+        tools: list[dict[str, Any]],
+        *,
+        task_id: str,
+        episode_id: str,
+        prompt: str,
+        budget: dict[str, Any],
+        pricing: dict[str, Any] | None = None,
+    ) -> None:
+        self.cfg = dict(cfg)
+        self.tools = tools
+        self.task_id = task_id
+        self.episode_id = episode_id
+        self.prompt = prompt
+        self.budget = budget
+        self.pricing = pricing or {}
+        self.provider = str(cfg.get("provider") or "deepseek")
+        self.model = str(
+            cfg.get("model")
+            or os.environ.get("PLANNER_MODEL")
+            or "deepseek-v4-pro"
+        )
+        self.base_url = str(
+            cfg.get("base_url")
+            or os.environ.get("PLANNER_BASE_URL")
+            or os.environ.get("DEEPSEEK_BASE_URL")
+            or "https://api.deepseek.com"
+        ).rstrip("/")
+        self.api_key_env = str(cfg.get("api_key_env") or "DEEPSEEK_API_KEY")
+        self.temperature = float(cfg.get("temperature", 0.2))
+        self.max_tokens = int(cfg.get("max_tokens", 900))
+        self.timeout_s = float(cfg.get("timeout_s", 120))
+        self.tool_names = {str(tool.get("name")) for tool in tools if tool.get("name")}
+
+    def _messages(self) -> list[dict[str, str]]:
+        tool_lines = []
+        for tool in self.tools:
+            tool_lines.append(json.dumps({
+                "name": tool.get("name"),
+                "description": tool.get("description"),
+                "input_schema": tool.get("input_schema"),
+            }, ensure_ascii=False))
+        instruction = (
+            "You are the planning track of a tool-using agent. Return ONLY a JSON object "
+            "with this shape: {\"steps\":[{\"id\":\"s1\",\"action\":\"...\","
+            "\"tool\":\"...\",\"args\":{},\"depends_on\":[],"
+            "\"expected_output\":\"...\",\"success_criteria\":\"...\"}],"
+            "\"assumptions\":[\"...\"]}. "
+            "Use 3-8 steps, unique ids, and only the listed tools. "
+            "Every depends_on must reference an earlier step id. "
+            "Do not include expected answers, hidden tests, or success-check details."
+        )
+        context = (
+            f"TASK_ID: {self.task_id}\nPROMPT:\n{self.prompt}\n\n"
+            f"TOOLS:\n" + "\n".join(tool_lines) + "\n\n"
+            f"BUDGET:\n{json.dumps(self.budget, ensure_ascii=False, sort_keys=True)}"
+        )
+        return [
+            {"role": "system", "content": instruction},
+            {"role": "user", "content": context},
+        ]
+
+    def _post(self, messages: list[dict[str, str]]) -> tuple[dict[str, Any], float]:
+        key = os.environ.get(self.api_key_env, "")
+        if not key:
+            raise PlannerError(f"missing API key: {self.api_key_env}")
+        body = {
+            "model": self.model,
+            "messages": messages,
+            "temperature": self.temperature,
+            "max_tokens": self.max_tokens,
+        }
+        payload = json.dumps(body).encode("utf-8")
+        url = f"{self.base_url}/chat/completions"
+        raw: bytes | None = None
+        t0 = time.perf_counter()
+        for attempt in range(3):
+            request = urllib.request.Request(
+                url,
+                data=payload,
+                headers={"Content-Type": "application/json", "Authorization": f"Bearer {key}"},
+            )
+            try:
+                with urllib.request.urlopen(request, timeout=self.timeout_s) as response:
+                    raw = response.read()
+                break
+            except urllib.error.HTTPError as exc:
+                if exc.code not in self.RETRYABLE_STATUS or attempt == 2:
+                    raise PlannerError(f"planner HTTP {exc.code}: {exc.reason}") from exc
+                time.sleep(0.5 * (2 ** attempt))
+            except (urllib.error.URLError, TimeoutError, ConnectionError) as exc:
+                if attempt == 2:
+                    raise PlannerError(f"planner request failed: {exc}") from exc
+                time.sleep(0.5 * (2 ** attempt))
+        if raw is None:  # pragma: no cover
+            raise PlannerError("planner request failed without a response")
+        try:
+            data = json.loads(raw.decode("utf-8"))
+        except json.JSONDecodeError as exc:
+            raise PlannerError(f"planner response is not JSON: {exc}") from exc
+        return data, round((time.perf_counter() - t0) * 1000, 2)
+
+    def _cost(self, usage: dict[str, Any]) -> float | None:
+        input_price = float(self.pricing.get("input_per_1m", 0) or 0)
+        output_price = float(self.pricing.get("output_per_1m", 0) or 0)
+        if not self.pricing or (input_price <= 0 and output_price <= 0):
+            return None
+        prompt_tokens = int(usage.get("prompt_tokens", 0) or 0)
+        completion_tokens = int(usage.get("completion_tokens", 0) or 0)
+        return round(
+            prompt_tokens / 1_000_000 * input_price
+            + completion_tokens / 1_000_000 * output_price,
+            9,
+        )
+
+    def plan(self) -> PlanResult:
+        messages = self._messages()
+        parse_retries = 0
+        last_error = ""
+        last_content = ""
+        for attempt in range(2):
+            data, latency_ms = self._post(messages)
+            try:
+                message = data["choices"][0]["message"]
+                content = message.get("content") or ""
+            except (KeyError, IndexError) as exc:
+                raise PlannerError("planner response has no choices[0].message") from exc
+            last_content = content
+            usage = data.get("usage") or {}
+            source_model = str(data.get("model") or self.model)
+            source = f"{self.provider}/{self.model}@{source_model}"
+            try:
+                plan = normalize_plan(
+                    json.loads(_strip_fence(content)),
+                    task_id=self.task_id,
+                    plan_id=f"{self.episode_id}-plan",
+                    source=source,
+                    allowed_tools=self.tool_names,
+                )
+            except (json.JSONDecodeError, PlanParseError) as exc:
+                last_error = str(exc)
+                if attempt == 0:
+                    parse_retries = 1
+                    messages = messages + [
+                        {"role": "assistant", "content": content},
+                        {
+                            "role": "user",
+                            "content": (
+                                "Your previous response was not a valid plan: "
+                                f"{last_error}. Return only the JSON object, no prose."
+                            ),
+                        },
+                    ]
+                    continue
+                raise PlanParseError(f"planner parse failed after retry: {last_error}") from exc
+
+            plan["usage"] = usage
+            plan["parse_retries"] = parse_retries
+            plan["raw_response_hash"] = hashlib.sha256(content.encode("utf-8")).hexdigest()[:16]
+            plan["cost_usd"] = self._cost(usage)
+            return PlanResult(
+                plan=plan,
+                content=content,
+                usage=usage,
+                latency_ms=latency_ms,
+                model=self.model,
+                request_id=data.get("id"),
+                response_model=data.get("model"),
+                system_fingerprint=data.get("system_fingerprint"),
+                cost_usd=plan["cost_usd"],
+                parse_retries=parse_retries,
+            )
+        raise PlanParseError(
+            f"planner parse failed: {last_error}; content={last_content[:200]!r}"
+        )

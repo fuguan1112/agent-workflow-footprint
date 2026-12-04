@@ -1,0 +1,216 @@
+"""Contract validation for task.json and episode.yaml.
+
+The runner is deliberately strict about the fields it executes, but permissive
+about optional metadata: A-stage v0.1 files and B1 v0.2 files must both load.
+Unknown success-check types are rejected instead of silently treated as pass.
+"""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+from typing import Any
+
+SUCCESS_CHECK_TYPES = {
+    "file_equals",
+    "json_equals",
+    "file_exists",
+    "contains",
+    "sql_assert",
+    "http_state",
+    "pytest",
+    "python",
+}
+
+SUCCESS_CHECK_REQUIRED: dict[str, tuple[str, ...]] = {
+    "file_equals": ("path", "expected"),
+    "json_equals": ("path", "expected"),
+    "file_exists": ("path",),
+    "contains": ("path", "value"),
+    "sql_assert": ("db", "sql", "expected"),
+    "http_state": ("base_url", "path", "expected"),
+    "pytest": ("path",),
+    "python": ("module",),
+}
+
+BUDGET_KEYS = {
+    "max_steps",
+    "max_tool_calls",
+    "max_tokens",
+    "max_usd",
+    "max_wall_s",
+}
+
+TASK_REQUIRED = ("task_id", "prompt", "tools", "success_check", "budget")
+EPISODE_REQUIRED = ("episode_id", "task", "agent", "tools", "limits")
+EPISODE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$")
+
+
+class ContractError(ValueError):
+    """A task or episode file violates the executable contract."""
+
+
+def _need(condition: bool, message: str) -> None:
+    if not condition:
+        raise ContractError(message)
+
+
+def _non_empty_str(value: Any) -> bool:
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _check_budget(budget: Any, where: str) -> None:
+    _need(isinstance(budget, dict), f"{where}.budget must be an object")
+    for key in BUDGET_KEYS:
+        if key not in budget:
+            continue
+        value = budget[key]
+        _need(
+            isinstance(value, (int, float)) and not isinstance(value, bool) and value >= 0,
+            f"{where}.budget.{key} must be a non-negative number",
+        )
+
+
+def _check_success_check(checks: Any, where: str) -> None:
+    _need(isinstance(checks, list), f"{where}.success_check must be an array")
+    for index, check in enumerate(checks):
+        prefix = f"{where}.success_check[{index}]"
+        _need(isinstance(check, dict), f"{prefix} must be an object")
+        kind = check.get("type")
+        _need(_non_empty_str(kind), f"{prefix}.type must be a non-empty string")
+        if kind not in SUCCESS_CHECK_TYPES:
+            raise ContractError(
+                f"{prefix}.type is unknown: {kind!r}; allowed={sorted(SUCCESS_CHECK_TYPES)}"
+            )
+        for field in SUCCESS_CHECK_REQUIRED[kind]:
+            _need(field in check, f"{prefix}.{field} is required for type={kind}")
+        for field in ("path", "db", "base_url", "module"):
+            if field in check:
+                _need(_non_empty_str(check[field]), f"{prefix}.{field} must be a non-empty string")
+
+
+def validate_task(task: Any, *, source: str | Path | None = None) -> dict[str, Any]:
+    """Validate a task object and return it unchanged when valid."""
+
+    where = f"task({source})" if source is not None else "task"
+    _need(isinstance(task, dict), f"{where} must be a JSON object")
+    for key in TASK_REQUIRED:
+        _need(key in task, f"{where}.{key} is required")
+
+    _need(_non_empty_str(task.get("task_id")), f"{where}.task_id must be a non-empty string")
+    _need(_non_empty_str(task.get("prompt")), f"{where}.prompt must be a non-empty string")
+
+    version = task.get("version", "0.1")
+    _need(_non_empty_str(version), f"{where}.version must be a non-empty string")
+
+    tools = task.get("tools")
+    _need(isinstance(tools, list) and tools, f"{where}.tools must be a non-empty array")
+    _need(
+        all(_non_empty_str(name) for name in tools),
+        f"{where}.tools entries must be non-empty strings",
+    )
+    _need(len(set(tools)) == len(tools), f"{where}.tools must not contain duplicates")
+
+    plan_track = task.get("plan_track", False)
+    _need(isinstance(plan_track, bool), f"{where}.plan_track must be a boolean")
+
+    _check_success_check(task.get("success_check"), where)
+    _check_budget(task.get("budget"), where)
+
+    initial_state = task.get("initial_state")
+    if initial_state is not None:
+        _need(isinstance(initial_state, dict), f"{where}.initial_state must be an object")
+        if "source" in initial_state:
+            _need(
+                _non_empty_str(initial_state["source"]),
+                f"{where}.initial_state.source must be a non-empty string",
+            )
+
+    planner = task.get("planner")
+    if planner is not None:
+        _need(isinstance(planner, dict), f"{where}.planner must be an object")
+        if "enabled" in planner:
+            _need(isinstance(planner["enabled"], bool), f"{where}.planner.enabled must be boolean")
+
+    world = task.get("world")
+    if world is not None:
+        _need(isinstance(world, dict), f"{where}.world must be an object")
+        services = world.get("services")
+        if services is not None:
+            _need(
+                isinstance(services, list) and all(_non_empty_str(s) for s in services),
+                f"{where}.world.services must be an array of strings",
+            )
+
+    failure_profile = task.get("failure_profile")
+    if failure_profile is not None:
+        _need(
+            failure_profile in {"none", "task_native", "transient", "permanent"},
+            f"{where}.failure_profile must be one of none/task_native/transient/permanent",
+        )
+
+    return task
+
+
+def _check_episode_id(episode_id: Any) -> None:
+    _need(_non_empty_str(episode_id), "episode.episode_id must be a non-empty string")
+    _need(
+        bool(EPISODE_ID_RE.fullmatch(episode_id)),
+        "episode.episode_id must match ^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$",
+    )
+    _need(".." not in episode_id, "episode.episode_id must not contain '..'")
+
+
+def validate_episode(episode: Any, *, source: str | Path | None = None) -> dict[str, Any]:
+    """Validate an episode object and return it unchanged when valid."""
+
+    where = f"episode({source})" if source is not None else "episode"
+    _need(isinstance(episode, dict), f"{where} must be a JSON object")
+    for key in EPISODE_REQUIRED:
+        _need(key in episode, f"{where}.{key} is required")
+
+    _check_episode_id(episode.get("episode_id"))
+    _need(_non_empty_str(episode.get("task")), f"{where}.task must be a non-empty string")
+
+    agent = episode.get("agent")
+    _need(isinstance(agent, dict), f"{where}.agent must be an object")
+    _need(_non_empty_str(agent.get("kind")), f"{where}.agent.kind must be a non-empty string")
+
+    tools = episode.get("tools")
+    _need(isinstance(tools, list) and tools, f"{where}.tools must be a non-empty array")
+    _need(
+        all(_non_empty_str(name) for name in tools),
+        f"{where}.tools entries must be non-empty strings",
+    )
+
+    limits = episode.get("limits")
+    _need(isinstance(limits, dict), f"{where}.limits must be an object")
+    for key, value in limits.items():
+        if key.startswith("max_"):
+            _need(
+                isinstance(value, (int, float)) and not isinstance(value, bool) and value >= 0,
+                f"{where}.limits.{key} must be a non-negative number",
+            )
+
+    pricing = episode.get("pricing")
+    if pricing is not None:
+        _need(isinstance(pricing, dict), f"{where}.pricing must be an object")
+        for key in ("input_per_1m", "output_per_1m"):
+            if key in pricing:
+                value = pricing[key]
+                _need(
+                    isinstance(value, (int, float)) and not isinstance(value, bool) and value >= 0,
+                    f"{where}.pricing.{key} must be a non-negative number",
+                )
+
+    sampling = episode.get("sampling")
+    if sampling is not None:
+        _need(isinstance(sampling, dict), f"{where}.sampling must be an object")
+        if "hz" in sampling:
+            hz = sampling["hz"]
+            _need(
+                isinstance(hz, (int, float)) and not isinstance(hz, bool) and 0 < hz <= 200,
+                f"{where}.sampling.hz must be in (0, 200]",
+            )
+
+    return episode

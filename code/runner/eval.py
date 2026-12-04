@@ -1,9 +1,17 @@
-"""Evaluator: simple declarative checks from task.json."""
+"""Evaluator: declarative checks from task.json.
+
+A checker that cannot run (missing file, bad SQL, import error) is an *error*,
+not a task failure: the run is marked error and no score is reported.
+"""
 
 from __future__ import annotations
 
 import json
+import sqlite3
+import subprocess
+import sys
 import time
+import urllib.request
 from pathlib import Path
 from typing import Any
 
@@ -19,11 +27,12 @@ class Evaluator:
         for check in self.checks:
             try:
                 results.append(self._one(check))
-            except Exception as exc:  # noqa: BLE001 - check errors are data
+            except Exception as exc:  # noqa: BLE001 - checker errors are data
                 results.append({
-                    "name": check.get("path", check.get("type", "check")),
+                    "name": check.get("name") or check.get("path") or check.get("type", "check"),
                     "passed": False,
-                    "detail": f"{type(exc).__name__}: {exc}",
+                    "error": f"{type(exc).__name__}: {exc}",
+                    "detail": "checker could not run",
                 })
         if not results:
             # An empty success_check proves nothing; do not report it as pass.
@@ -34,11 +43,13 @@ class Evaluator:
                 "error": "",
                 "duration_ms": round((time.perf_counter() - t0) * 1000, 2),
             }
-        total = len(results)
-        passed = sum(1 for item in results if item["passed"])
+        errors = sum(1 for item in results if item.get("error"))
+        total = len(results) - errors
+        passed = sum(1 for item in results if item["passed"] and not item.get("error"))
+        status = "error" if errors else ("pass" if passed == total else "fail")
         return {
-            "status": "pass" if passed == total else "fail",
-            "score": round(passed / total, 4),
+            "status": status,
+            "score": round(passed / total, 4) if total else 0.0,
             "checks": results,
             "error": "",
             "duration_ms": round((time.perf_counter() - t0) * 1000, 2),
@@ -52,28 +63,116 @@ class Evaluator:
 
     def _one(self, check: dict[str, Any]) -> dict[str, Any]:
         kind = check.get("type")
-        rel = check.get("path", "")
-        target = self._target(rel)
+        rel = str(check.get("path") or check.get("db") or "")
+        name = str(check.get("name") or rel or kind)
+        target = self._target(rel) if rel else self.workspace
 
         if kind == "file_exists":
             ok = target.is_file()
-            return {"name": rel, "passed": ok, "detail": "exists" if ok else "missing"}
+            return {"name": name, "passed": ok, "detail": "exists" if ok else "missing"}
 
         if kind == "file_equals":
             got = target.read_text(encoding="utf-8").replace("\r\n", "\n").strip()
             want = str(check.get("expected", "")).replace("\r\n", "\n").strip()
             ok = got == want
-            return {"name": rel, "passed": ok, "detail": "match" if ok else f"got={got!r}"}
+            return {"name": name, "passed": ok, "detail": "match" if ok else f"got={got!r}"}
 
         if kind == "json_equals":
             got = json.loads(target.read_text(encoding="utf-8"))
             ok = got == check.get("expected")
-            return {"name": rel, "passed": ok, "detail": "match" if ok else "json differs"}
+            return {"name": name, "passed": ok, "detail": "match" if ok else "json differs"}
 
         if kind == "contains":
             text = target.read_text(encoding="utf-8")
             needle = str(check.get("value", ""))
             ok = needle in text
-            return {"name": rel, "passed": ok, "detail": "contains" if ok else "missing"}
+            return {"name": name, "passed": ok, "detail": "contains" if ok else "missing"}
+
+        if kind == "sql_assert":
+            return self._sql_assert(check, target, name)
+
+        if kind == "http_state":
+            return self._http_state(check, name)
+
+        if kind == "pytest":
+            return self._run_command(
+                [sys.executable, "-m", "pytest", str(target), "-q"],
+                check, name,
+            )
+
+        if kind == "python":
+            module = str(check.get("module") or "").strip()
+            if not module:
+                raise ValueError("python check requires 'module'")
+            args = [str(item) for item in (check.get("args") or [])]
+            return self._run_command(
+                [sys.executable, "-m", module, *args], check, name,
+            )
 
         raise ValueError(f"unknown check type: {kind!r}")
+
+    def _sql_assert(self, check: dict[str, Any], db: Path, name: str) -> dict[str, Any]:
+        sql = str(check.get("sql") or "").strip()
+        if not sql:
+            raise ValueError("sql_assert requires 'sql'")
+        connection = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+        try:
+            rows = connection.execute(sql).fetchall()
+        finally:
+            connection.close()
+        got: Any = [list(row) for row in rows]
+        expected = check.get("expected", check.get("expected_rows"))
+        if expected is None:
+            return {"name": name, "passed": bool(got), "detail": f"rows={len(rows)}"}
+        if isinstance(expected, list) and not all(isinstance(item, list) for item in expected):
+            if len(got) == 1 and len(got[0]) == 1:
+                got = got[0][0]
+            elif len(got) == 1 and len(got[0]) == len(expected):
+                got = got[0]
+        ok = got == expected
+        return {"name": name, "passed": ok, "detail": f"got={got!r}"}
+
+    def _http_state(self, check: dict[str, Any], name: str) -> dict[str, Any]:
+        base = str(check.get("base_url") or "http://127.0.0.1:8000").rstrip("/")
+        path = str(check.get("path") or "/")
+        url = base + "/" + path.lstrip("/")
+        timeout = float(check.get("timeout_s", 10))
+        method = str(check.get("method") or "GET").upper()
+        body = None
+        headers = {"Accept": "application/json"}
+        if check.get("json") is not None:
+            body = json.dumps(check["json"]).encode("utf-8")
+            headers["Content-Type"] = "application/json"
+        request = urllib.request.Request(url, data=body, headers=headers, method=method)
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            status = int(response.status)
+            raw = response.read().decode("utf-8")
+        if check.get("expected_status") is not None:
+            ok = status == int(check["expected_status"])
+            return {"name": name, "passed": ok, "detail": f"status={status}"}
+        got = json.loads(raw) if raw.strip() else None
+        expected = check.get("expected")
+        if expected is None:
+            return {"name": name, "passed": True, "detail": f"status={status}"}
+        ok = got == expected
+        return {"name": name, "passed": ok, "detail": "match" if ok else f"got={got!r}"}
+
+    def _run_command(
+        self, command: list[str], check: dict[str, Any], name: str,
+    ) -> dict[str, Any]:
+        timeout = float(check.get("timeout_s", 120))
+        proc = subprocess.run(
+            command,
+            cwd=str(self.workspace),
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+        )
+        output = (proc.stdout or "") + (proc.stderr or "")
+        ok = proc.returncode == 0
+        return {
+            "name": name,
+            "passed": ok,
+            "detail": f"exit={proc.returncode}",
+            "output_tail": output[-2000:],
+        }

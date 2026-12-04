@@ -7,6 +7,7 @@ import json
 import os
 import platform
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -133,6 +134,166 @@ class ResourceSampler:
         data["gpu_mem_mb"] = gpu_mb
         data["resource_scope"]["gpu_mem"] = gpu_scope
         return data
+
+
+class FootprintSampler:
+    """Background per-call footprint sampler.
+
+    One instance wraps one tool call: start() takes the baseline, a daemon
+    thread samples at 20-50 ms, and stop() returns the per-call footprint.
+    CPU is process-tree CPU time over wall time; RSS is the process-tree peak.
+    GPU is process-level when NVML exposes it, otherwise device-wide.
+    """
+
+    def __init__(self, *, hz: float = 25.0, scope: str = "process_tree", root_pid: int | None = None) -> None:
+        self.hz = max(20.0, min(50.0, float(hz or 25.0)))
+        self.interval_s = 1.0 / self.hz
+        self.scope = str(scope or "process_tree")
+        self.pid = int(root_pid or os.getpid())
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._lock = threading.Lock()
+        self._samples = 0
+        self._cpu_start_s: float | None = None
+        self._cpu_last_s: float | None = None
+        self._rss_start_mb: float | None = None
+        self._rss_peak_mb: float | None = None
+        self._system_peak_mb: float | None = None
+        self._gpu_peak_mb: float | None = None
+        self._gpu_scope = "unavailable"
+        self._sampler_ns = 0
+        self._t0 = 0.0
+        self._observed = False
+
+    def _procs(self) -> list[Any]:
+        if PSUTIL is None:
+            return []
+        try:
+            root = PSUTIL.Process(self.pid)
+            return [root, *root.children(recursive=True)]
+        except Exception:
+            return []
+
+    def _gpu(self) -> tuple[float | None, str]:
+        if PYNVML is None:
+            return None, "unavailable"
+        try:
+            handle = PYNVML.nvmlDeviceGetHandleByIndex(0)
+        except Exception:
+            return None, "unavailable"
+        for fn_name in (
+            "nvmlDeviceGetComputeRunningProcesses",
+            "nvmlDeviceGetGraphicsRunningProcesses",
+        ):
+            fn = getattr(PYNVML, fn_name, None)
+            if fn is None:
+                continue
+            try:
+                for proc in fn(handle):
+                    if int(getattr(proc, "pid", -1)) == self.pid:
+                        used = getattr(proc, "usedGpuMemory", None)
+                        if used:
+                            return round(used / 1024 / 1024, 2), "process"
+            except Exception:
+                pass
+        try:
+            info = PYNVML.nvmlDeviceGetMemoryInfo(handle)
+            return round(info.used / 1024 / 1024, 2), "device"
+        except Exception:
+            return None, "unavailable"
+
+    def _snapshot(self) -> None:
+        t0 = time.perf_counter_ns()
+        procs = self._procs()
+        cpu_s = 0.0
+        rss_bytes = 0
+        seen = False
+        for proc in procs:
+            try:
+                times = proc.cpu_times()
+                cpu_s += float(times.user + times.system)
+                rss_bytes += int(proc.memory_info().rss)
+                seen = True
+            except Exception:
+                continue
+        system_mb = None
+        if PSUTIL is not None:
+            try:
+                system_mb = round(PSUTIL.virtual_memory().used / 1024 / 1024, 2)
+            except Exception:
+                system_mb = None
+        gpu_mb, gpu_scope = self._gpu()
+        rss_mb = round(rss_bytes / 1024 / 1024, 2) if seen else None
+        with self._lock:
+            if self._cpu_start_s is None:
+                self._cpu_start_s = cpu_s
+            self._cpu_last_s = cpu_s
+            if rss_mb is not None:
+                if self._rss_start_mb is None:
+                    self._rss_start_mb = rss_mb
+                self._rss_peak_mb = rss_mb if self._rss_peak_mb is None else max(self._rss_peak_mb, rss_mb)
+            if system_mb is not None:
+                self._system_peak_mb = system_mb if self._system_peak_mb is None else max(self._system_peak_mb, system_mb)
+            if gpu_mb is not None:
+                self._gpu_peak_mb = gpu_mb if self._gpu_peak_mb is None else max(self._gpu_peak_mb, gpu_mb)
+                self._gpu_scope = gpu_scope
+            self._samples += 1
+            self._observed = True
+            self._sampler_ns += time.perf_counter_ns() - t0
+
+    def _run(self) -> None:
+        while not self._stop.wait(self.interval_s):
+            self._snapshot()
+
+    def start(self) -> "FootprintSampler":
+        self._t0 = time.perf_counter()
+        self._snapshot()
+        self._thread = threading.Thread(target=self._run, name="footprint-sampler", daemon=True)
+        self._thread.start()
+        return self
+
+    def stop(self) -> dict[str, Any]:
+        duration_ms = round((time.perf_counter() - self._t0) * 1000, 3)
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=self.interval_s * 2 + 0.05)
+        self._snapshot()
+        with self._lock:
+            cpu_ms = None
+            cpu_pct = None
+            if self._cpu_start_s is not None and self._cpu_last_s is not None:
+                cpu_ms = round(max(0.0, (self._cpu_last_s - self._cpu_start_s) * 1000), 3)
+                if duration_ms > 0:
+                    cpu_pct = round(cpu_ms / duration_ms * 100, 2)
+            below = duration_ms < (2 * self.interval_s * 1000)
+            if PSUTIL is None:
+                reason = "psutil_unavailable"
+            elif self._samples == 0:
+                reason = "no_samples"
+            else:
+                reason = None
+            return {
+                "cpu_ms": cpu_ms,
+                "cpu_pct": cpu_pct,
+                "rss_start_mb": self._rss_start_mb,
+                "rss_peak_mb": self._rss_peak_mb,
+                "system_mem_used_mb": self._system_peak_mb,
+                "gpu_mem_peak_mb": self._gpu_peak_mb,
+                "gpu_util_pct": None,
+                "sampling_hz": self.hz,
+                "samples": self._samples,
+                "below_sampling_resolution": below,
+                "measurement_method": "psutil_process_tree_20_50ms",
+                "resource_scope": {
+                    "cpu": "process_tree",
+                    "rss": "process_tree",
+                    "system_mem": "system",
+                    "gpu_mem": self._gpu_scope,
+                },
+                "duration_ms": duration_ms,
+                "sampler_overhead_ms": round(self._sampler_ns / 1e6, 3),
+                "reason": reason,
+            }
 
 
 def snapshot_resources() -> dict[str, Any]:

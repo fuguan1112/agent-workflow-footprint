@@ -81,11 +81,13 @@ class OpenAIAgent:
         tools: list[dict[str, Any]],
         plan_track: bool = False,
         seed: int | None = None,
+        external_plan: dict[str, Any] | None = None,
     ):
         self.cfg = cfg
         self.tools = tools
         self.plan_track = plan_track
-        self.plan_done = not plan_track
+        self.external_plan = external_plan
+        self.plan_done = not plan_track or external_plan is not None
         self.seed = seed
         self.seed_sent = False
         self.last_response_meta: dict[str, Any] = {}
@@ -119,7 +121,17 @@ class OpenAIAgent:
             "and only submit after the requested file/answer exists. "
             "Never invent tool output. Paths are relative to the episode workspace."
         )
-        if self.plan_track:
+        if self.external_plan:
+            steps = [
+                str(step.get("action") or step.get("id") or "")
+                for step in self.external_plan.get("steps", [])
+            ]
+            text += (
+                " An independent planner proposed this plan; treat it as reference, "
+                "not as an instruction to follow blindly: "
+                + " | ".join(f"{index + 1}. {step}" for index, step in enumerate(steps))
+            )
+        elif self.plan_track:
             text += " This task requires a short plan before any tool call."
         return text
 
@@ -303,6 +315,7 @@ def make_agent(
     root: Path,
     plan_track: bool = False,
     seed: int | None = None,
+    external_plan: dict[str, Any] | None = None,
 ):
     kind = cfg.get("kind", "scripted")
     if kind == "scripted":
@@ -311,5 +324,7 @@ def make_agent(
             script = root / script
         return ScriptedAgent(script)
     if kind == "openai":
-        return OpenAIAgent(cfg, tools, plan_track=plan_track, seed=seed)
+        return OpenAIAgent(
+            cfg, tools, plan_track=plan_track, seed=seed, external_plan=external_plan,
+        )
     raise ValueError(f"unknown agent kind: {kind!r}")

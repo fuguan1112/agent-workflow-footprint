@@ -1,4 +1,9 @@
-"""Local tool runtime: one ``fs`` tool with list/read/write."""
+"""Tool adapters and the single runtime facade used by the agent.
+
+One tool = backend + adapter + manifest.  The runtime owns the cross-cutting
+policy (allow-list, JSON-schema checks, permissions, approval, timing, byte
+counts and resource sampling); adapters only execute one tool's operation.
+"""
 
 from __future__ import annotations
 
@@ -7,10 +12,10 @@ import json
 import shutil
 import time
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterable
 
 from .episode import Observation
-from .observe import ResourceSampler
+from .observe import FootprintSampler, ResourceSampler
 
 FS_MANIFEST: dict[str, Any] = {
     "name": "fs",
@@ -26,9 +31,13 @@ FS_MANIFEST: dict[str, Any] = {
         "required": ["op", "path"],
     },
     "side_effect": "read_write",
+    "allowed_operations": ["list", "read", "write"],
     "resource_class": "R0",
     "state_scope": "episode_local",
     "source": "local_python",
+    "license": "MIT",
+    "reset_policy": "copy_initial_state",
+    "exec_mode": "local",
 }
 
 TOOL_MANIFESTS: dict[str, dict[str, Any]] = {"fs": FS_MANIFEST}
@@ -94,136 +103,58 @@ SideEffect = str
 Approver = Callable[[str, str, dict[str, Any]], bool]
 
 
-class ToolRuntime:
+class ToolAdapter:
+    """Base class for one tool backend.
+
+    Adapters are deliberately small: call() performs one operation and either
+    returns text or raises.  The runtime adds policy and measurement around it.
+    """
+
+    manifest: dict[str, Any] = {}
+
+    def __init__(self, manifest: dict[str, Any] | None = None) -> None:
+        self._manifest = dict(manifest if manifest is not None else type(self).manifest)
+
+    @property
+    def name(self) -> str:
+        return str(self._manifest.get("name", ""))
+
+    @property
+    def manifest(self) -> dict[str, Any]:  # type: ignore[override]
+        return self._manifest
+
+    def list_tools(self) -> list[dict[str, Any]]:
+        return [dict(self._manifest)]
+
+    def call(self, args: dict[str, Any]) -> str:
+        raise NotImplementedError
+
+    def reset(self) -> dict[str, Any]:
+        return {"ok": True, "reason": "no_reset"}
+
+    def snapshot(self) -> dict[str, Any]:
+        return {}
+
+    def health(self) -> dict[str, Any]:
+        return {"ok": True, "name": self.name}
+
+
+class FsAdapter(ToolAdapter):
+    """Filesystem backend rooted at one episode workspace."""
+
+    manifest = FS_MANIFEST
+
     def __init__(
         self,
-        workspace: Path,
-        allowed: list[str] | None = None,
+        workspace: str | Path,
         initial_source: str | Path | None = None,
-        permissions: dict[str, dict[str, Any]] | None = None,
-        approver: Approver | None = None,
-    ):
+        manifest: dict[str, Any] | None = None,
+    ) -> None:
+        super().__init__(manifest or FS_MANIFEST)
         self.workspace = Path(workspace).resolve()
         self.workspace.mkdir(parents=True, exist_ok=True)
         self.initial_source = (
             Path(initial_source).resolve() if initial_source is not None else None
-        )
-        self.permissions = permissions or {}
-        self.approver = approver
-        self._manifests: dict[str, dict[str, Any]] = {"fs": FS_MANIFEST}
-        self.allowed = set(self._manifests) if allowed is None else set(allowed)
-        unknown = self.allowed - set(self._manifests)
-        if unknown:
-            raise ValueError(f"unknown tools: {sorted(unknown)}")
-        self.sampler = ResourceSampler()
-
-    def list_tools(self) -> list[dict[str, Any]]:
-        return [
-            manifest for name, manifest in self._manifests.items()
-            if name in self.allowed
-        ]
-
-    def tool_versions(self) -> dict[str, str]:
-        return {
-            name: str(manifest.get("version", "unknown"))
-            for name, manifest in self._manifests.items()
-            if name in self.allowed
-        }
-
-    def _base_ops(self, name: str) -> set[str]:
-        side_effect: SideEffect = str(
-            self._manifests[name].get("side_effect", "read")
-        )
-        if side_effect == "read_write":
-            return {"list", "read", "write"}
-        if side_effect == "destructive":
-            return {"list", "read", "write", "delete"}
-        return {"list", "read"}
-
-    def _allowed_ops(self, name: str) -> set[str]:
-        """Permission can narrow the side_effect set, never widen it."""
-        base = self._base_ops(name)
-        override = self.permissions.get(name, {}).get("ops")
-        if override is None:
-            return base
-        return base & {str(op) for op in override}
-
-    def _requires_approval(self, name: str, op: str) -> bool:
-        required = self.permissions.get(name, {}).get("require_approval", [])
-        return op in {str(x) for x in required}
-
-    def call(self, name: str, args: dict[str, Any] | None) -> Observation:
-        args = args or {}
-        if name not in self._manifests or name not in self.allowed:
-            return Observation(
-                kind="tool_result", tool=name, status="error",
-                error=f"tool not allowed: {name}",
-            )
-
-        schema_error = _schema_error(self._manifests[name].get("input_schema") or {}, args)
-        if schema_error:
-            return Observation(
-                kind="tool_result", tool=name, status="error",
-                error=f"invalid args for {name}: {schema_error}",
-                meta={"op": args.get("op"), "path": args.get("path")},
-            )
-
-        op = str(args.get("op", ""))
-        if op == "write" and "content" not in args:
-            return Observation(
-                kind="tool_result", tool=name, status="error",
-                error=f"invalid args for {name}: field 'content' is required when op='write'",
-                meta={"op": op, "path": args.get("path")},
-            )
-        if op not in self._allowed_ops(name):
-            return Observation(
-                kind="tool_result", tool=name, status="error",
-                error=f"op not permitted for {name}: {op!r}",
-                meta={"op": op, "path": args.get("path")},
-            )
-        if self._requires_approval(name, op):
-            approved = bool(self.approver and self.approver(name, op, args))
-            if not approved:
-                return Observation(
-                    kind="tool_result", tool=name, status="error",
-                    error=f"approval required for {name}.{op}",
-                    meta={"op": op, "path": args.get("path")},
-                )
-
-        t0 = time.perf_counter_ns()
-        before = self.sampler.sample()
-        try:
-            if op == "list":
-                content = self._list(str(args.get("path", ".")))
-            elif op == "read":
-                content = self._read(str(args.get("path", "")))
-            elif op == "write":
-                content = self._write(str(args.get("path", "")), str(args.get("content", "")))
-            else:
-                raise ValueError(f"unknown op: {op!r}")
-            status, error = "ok", ""
-        except Exception as exc:  # noqa: BLE001 - tool errors are data
-            content, status, error = "", "error", f"{type(exc).__name__}: {exc}"
-        latency_ms = (time.perf_counter_ns() - t0) / 1e6
-        after = self.sampler.sample()
-
-        def pick(key: str):
-            return after[key] if after.get(key) is not None else before.get(key)
-
-        return Observation(
-            kind="tool_result",
-            tool=name,
-            content=content,
-            status=status,
-            error=error,
-            latency_ms=round(latency_ms, 3),
-            bytes_in=len(json.dumps(args, ensure_ascii=False).encode("utf-8")),
-            bytes_out=len(content.encode("utf-8")),
-            cpu_pct=pick("cpu_pct"),
-            rss_mb=pick("rss_mb"),
-            gpu_mem_mb=pick("gpu_mem_mb"),
-            resource_scope=after.get("resource_scope", {}),
-            meta={"op": op, "path": args.get("path")},
         )
 
     def _resolve(self, rel: str) -> Path:
@@ -265,6 +196,16 @@ class ToolRuntime:
         target.write_text(content, encoding="utf-8")
         return f"wrote {len(content.encode('utf-8'))} bytes to {rel}"
 
+    def call(self, args: dict[str, Any]) -> str:
+        op = str(args.get("op", ""))
+        if op == "list":
+            return self._list(str(args.get("path", ".")))
+        if op == "read":
+            return self._read(str(args.get("path", "")))
+        if op == "write":
+            return self._write(str(args.get("path", "")), str(args.get("content", "")))
+        raise ValueError(f"unknown op: {op!r}")
+
     def reset(self) -> dict[str, Any]:
         """Restore the workspace from the task's initial state."""
         if self.initial_source is None or not self.initial_source.exists():
@@ -283,25 +224,302 @@ class ToolRuntime:
         return {"ok": True, **self.snapshot()}
 
     def snapshot(self) -> dict[str, Any]:
-        """Cheap content fingerprint: path + size, no data copied."""
-        files: list[dict[str, Any]] = []
-        digest = hashlib.sha256()
-        for path in sorted(self.workspace.rglob("*")):
-            if not path.is_file():
-                continue
-            rel = str(path.relative_to(self.workspace)).replace("\\", "/")
-            stat = path.stat()
-            size = stat.st_size
-            if size <= 5_000_000:
-                content_sig = hashlib.sha256(path.read_bytes()).hexdigest()[:16]
-            else:
-                content_sig = f"size:{size}:mtime_ns:{stat.st_mtime_ns}"
-            files.append({"path": rel, "size": size, "sha256": content_sig})
-            digest.update(f"{rel}\0{size}\0{content_sig}\n".encode("utf-8"))
+        return snapshot_dir(self.workspace)
+
+    def health(self) -> dict[str, Any]:
         return {
-            "files": len(files),
-            "digest": digest.hexdigest()[:16],
-            "paths": [row["path"] for row in files[:50]],
+            "ok": True,
+            "name": "fs",
+            "workspace": str(self.workspace),
+            "initial_source": str(self.initial_source) if self.initial_source else None,
+        }
+
+
+class ToolRegistry:
+    """Name -> adapter map.  An episode can only instantiate registered tools."""
+
+    def __init__(self, adapters: Iterable[ToolAdapter] = ()) -> None:
+        self._adapters: dict[str, ToolAdapter] = {}
+        for adapter in adapters:
+            self.add(adapter)
+
+    def add(self, adapter: ToolAdapter) -> None:
+        name = adapter.name
+        if not name:
+            raise ValueError("adapter manifest has no name")
+        if name in self._adapters:
+            raise ValueError(f"duplicate tool adapter: {name}")
+        self._adapters[name] = adapter
+
+    def get(self, name: str) -> ToolAdapter:
+        try:
+            return self._adapters[name]
+        except KeyError as exc:
+            raise ValueError(f"unknown tool: {name}") from exc
+
+    def names(self) -> list[str]:
+        return sorted(self._adapters)
+
+    def manifests(self) -> dict[str, dict[str, Any]]:
+        return {name: dict(adapter.manifest) for name, adapter in self._adapters.items()}
+
+    def list_tools(self, allowed: set[str] | None = None) -> list[dict[str, Any]]:
+        return [
+            dict(adapter.manifest)
+            for name, adapter in self._adapters.items()
+            if allowed is None or name in allowed
+        ]
+
+    def tool_versions(self, allowed: set[str] | None = None) -> dict[str, str]:
+        return {
+            name: str(adapter.manifest.get("version", "unknown"))
+            for name, adapter in self._adapters.items()
+            if allowed is None or name in allowed
+        }
+
+
+def build_registry(
+    workspace: str | Path,
+    initial_source: str | Path | None,
+    allowed: list[str],
+) -> ToolRegistry:
+    """Build the registry for one episode.
+
+    B1.0 only ships the filesystem adapter; later B1.1-B1.3 add SQLite,
+    MCP and HTTP adapters here without changing the orchestrator.
+    """
+    registry = ToolRegistry()
+    for name in dict.fromkeys(str(item) for item in allowed):
+        if name == "fs":
+            registry.add(FsAdapter(workspace, initial_source))
+        else:
+            raise ValueError(f"no adapter registered for tool: {name}")
+    return registry
+
+
+class ToolRuntime:
+    """Policy/measurement facade over one ToolRegistry."""
+
+    def __init__(
+        self,
+        workspace: Path,
+        allowed: list[str] | None = None,
+        initial_source: str | Path | None = None,
+        permissions: dict[str, dict[str, Any]] | None = None,
+        approver: Approver | None = None,
+        registry: ToolRegistry | None = None,
+        sampling: dict[str, Any] | None = None,
+        measurement_location: str = "local_baremetal",
+        exec_mode: str = "local_deterministic",
+    ):
+        self.workspace = Path(workspace).resolve()
+        self.workspace.mkdir(parents=True, exist_ok=True)
+        self.initial_source = (
+            Path(initial_source).resolve() if initial_source is not None else None
+        )
+        self.permissions = permissions or {}
+        self.approver = approver
+        sampling = sampling or {}
+        self.sampling_hz = float(sampling.get("hz", 25) or 25)
+        scopes = sampling.get("scope") or ["process_tree"]
+        if isinstance(scopes, str):
+            scopes = [scopes]
+        self.sampling_scope = "process_tree" if "process_tree" in scopes else str(scopes[0])
+        self.measurement_location = measurement_location
+        self.exec_mode = exec_mode
+        self.authoritative = measurement_location == "local_baremetal"
+        self.footprint_overhead_ms = 0.0
+        if registry is None:
+            registry = ToolRegistry([FsAdapter(self.workspace, self.initial_source)])
+        self.registry = registry
+        self._manifests: dict[str, dict[str, Any]] = registry.manifests()
+        self.allowed = set(self._manifests) if allowed is None else set(allowed)
+        unknown = self.allowed - set(self._manifests)
+        if unknown:
+            raise ValueError(f"unknown tools: {sorted(unknown)}")
+        self.sampler = ResourceSampler()
+
+    def list_tools(self) -> list[dict[str, Any]]:
+        return [
+            dict(manifest)
+            for name, manifest in self._manifests.items()
+            if name in self.allowed
+        ]
+
+    def tool_versions(self) -> dict[str, str]:
+        return self.registry.tool_versions(self.allowed)
+
+    def _fs(self) -> FsAdapter | None:
+        adapter = self.registry._adapters.get("fs")
+        return adapter if isinstance(adapter, FsAdapter) else None
+
+    def _base_ops(self, name: str) -> set[str]:
+        manifest = self._manifests[name]
+        declared = manifest.get("allowed_operations")
+        if isinstance(declared, list):
+            return {str(op) for op in declared}
+        side_effect: SideEffect = str(manifest.get("side_effect", "read"))
+        if side_effect == "read_write":
+            return {"list", "read", "write"}
+        if side_effect == "destructive":
+            return {"list", "read", "write", "delete"}
+        return {"list", "read"}
+
+    def _allowed_ops(self, name: str) -> set[str]:
+        """Permission can narrow the side_effect set, never widen it."""
+        base = self._base_ops(name)
+        override = self.permissions.get(name, {}).get("ops")
+        if override is None:
+            return base
+        return base & {str(op) for op in override}
+
+    def _requires_approval(self, name: str, op: str) -> bool:
+        required = self.permissions.get(name, {}).get("require_approval", [])
+        return op in {str(x) for x in required}
+
+    def call(self, name: str, args: dict[str, Any] | None) -> Observation:
+        args = args or {}
+        if name not in self._manifests or name not in self.allowed:
+            return Observation(
+                kind="tool_result", tool=name, status="error",
+                error=f"tool not allowed: {name}",
+                failure_origin="policy",
+            )
+
+        schema_error = _schema_error(self._manifests[name].get("input_schema") or {}, args)
+        if schema_error:
+            return Observation(
+                kind="tool_result", tool=name, status="error",
+                error=f"invalid args for {name}: {schema_error}",
+                failure_origin="policy",
+                meta={"op": args.get("op"), "path": args.get("path")},
+            )
+
+        op = str(args.get("op", ""))
+        if name == "fs" and op == "write" and "content" not in args:
+            return Observation(
+                kind="tool_result", tool=name, status="error",
+                error=f"invalid args for {name}: field 'content' is required when op='write'",
+                failure_origin="policy",
+                meta={"op": op, "path": args.get("path")},
+            )
+        if op not in self._allowed_ops(name):
+            return Observation(
+                kind="tool_result", tool=name, status="error",
+                error=f"op not permitted for {name}: {op!r}",
+                failure_origin="policy",
+                meta={"op": op, "path": args.get("path")},
+            )
+        if self._requires_approval(name, op):
+            approved = bool(self.approver and self.approver(name, op, args))
+            if not approved:
+                return Observation(
+                    kind="tool_result", tool=name, status="error",
+                    error=f"approval required for {name}.{op}",
+                    failure_origin="policy",
+                    meta={"op": op, "path": args.get("path")},
+                )
+
+        idem_src = json.dumps([name, args], ensure_ascii=False, sort_keys=True)
+        idempotency_key = hashlib.sha256(idem_src.encode("utf-8")).hexdigest()[:16]
+        t0 = time.perf_counter_ns()
+        sampler = FootprintSampler(hz=self.sampling_hz, scope=self.sampling_scope)
+        sampler.start()
+        try:
+            content = self.registry.get(name).call(args)
+            status, error = "ok", ""
+        except Exception as exc:  # noqa: BLE001 - tool errors are data
+            content, status, error = "", "error", f"{type(exc).__name__}: {exc}"
+        finally:
+            latency_ms = (time.perf_counter_ns() - t0) / 1e6
+            footprint = sampler.stop()
+            self.footprint_overhead_ms = float(footprint.get("sampler_overhead_ms") or 0.0)
+
+        if status != "ok" and not str(error).lower().startswith(("policy", "timeout")):
+            failure_origin = "tool"
+        else:
+            failure_origin = "policy" if status != "ok" else ""
+        if status != "ok" and "timeout" in str(error).lower():
+            failure_origin = "timeout"
+        return Observation(
+            kind="tool_result",
+            tool=name,
+            content=content,
+            status=status,
+            error=error,
+            latency_ms=round(latency_ms, 3),
+            bytes_in=len(json.dumps(args, ensure_ascii=False).encode("utf-8")),
+            bytes_out=len(content.encode("utf-8")),
+            cpu_pct=footprint.get("cpu_pct"),
+            rss_mb=footprint.get("rss_peak_mb"),
+            gpu_mem_mb=footprint.get("gpu_mem_peak_mb"),
+            resource_scope=footprint.get("resource_scope", {}),
+            client_footprint=footprint,
+            server_footprint=None,
+            network_rtt_ms=None,
+            failure_origin=failure_origin,
+            retryable=status != "ok" and failure_origin == "timeout",
+            attempt=1,
+            retry_count=0,
+            idempotency_key=idempotency_key,
+            meta={
+                "op": op,
+                "path": args.get("path"),
+                "footprint_duration_ms": footprint.get("duration_ms"),
+                "sampling_hz": self.sampling_hz,
+                "authoritative": self.authoritative,
+                "measurement_location": self.measurement_location,
+                "exec_mode": self.exec_mode,
+            },
+        )
+
+    def _resolve(self, rel: str) -> Path:
+        adapter = self._fs()
+        if adapter is None:
+            raise ValueError("fs adapter is not registered")
+        return adapter._resolve(rel)
+
+    def _list(self, rel: str) -> str:
+        adapter = self._fs()
+        if adapter is None:
+            raise ValueError("fs adapter is not registered")
+        return adapter._list(rel)
+
+    def _read(self, rel: str) -> str:
+        adapter = self._fs()
+        if adapter is None:
+            raise ValueError("fs adapter is not registered")
+        return adapter._read(rel)
+
+    def _write(self, rel: str, content: str) -> str:
+        adapter = self._fs()
+        if adapter is None:
+            raise ValueError("fs adapter is not registered")
+        return adapter._write(rel, content)
+
+    def reset(self) -> dict[str, Any]:
+        """Reset every allowed tool; fs-only keeps its A-stage return shape."""
+        results: dict[str, dict[str, Any]] = {}
+        for name in sorted(self.allowed):
+            results[name] = self.registry.get(name).reset()
+        if len(results) == 1 and "fs" in results:
+            return results["fs"]
+        return {"ok": all(bool(row.get("ok")) for row in results.values()), "tools": results}
+
+    def snapshot(self) -> dict[str, Any]:
+        """Snapshot every allowed tool; fs-only keeps its A-stage return shape."""
+        results: dict[str, dict[str, Any]] = {}
+        for name in sorted(self.allowed):
+            results[name] = self.registry.get(name).snapshot()
+        if len(results) == 1 and "fs" in results:
+            return results["fs"]
+        digest = hashlib.sha256(
+            json.dumps(results, ensure_ascii=False, sort_keys=True).encode("utf-8")
+        ).hexdigest()[:16]
+        return {
+            "files": sum(int(row.get("files", 0)) for row in results.values()),
+            "digest": digest,
+            "tools": results,
         }
 
     def health(self) -> dict[str, Any]:
@@ -311,4 +529,7 @@ class ToolRuntime:
             "allowed": sorted(self.allowed),
             "ops": {name: sorted(self._allowed_ops(name)) for name in self.allowed},
             "tool_versions": self.tool_versions(),
+            "tools": {
+                name: self.registry.get(name).health() for name in sorted(self.allowed)
+            },
         }

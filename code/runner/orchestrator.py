@@ -11,11 +11,14 @@ from pathlib import Path
 from typing import Any
 
 from .agent import make_agent
+from .alignment import compute_alignment, failure_summary, footprint_summary
 from .config import ROOT, load_config, load_json
-from .episode import Observation
+from .contracts import validate_episode, validate_task
+from .episode import Action, Observation
 from .eval import Evaluator
 from .observe import TraceWriter, env_hash
-from .tools import TOOL_MANIFESTS, ToolRuntime, snapshot_dir
+from .planner import Planner
+from .tools import ToolRuntime, build_registry, snapshot_dir
 
 DEFAULT_LIMITS: dict[str, Any] = {
     "max_steps": 8,
@@ -134,6 +137,8 @@ def _int_limit(limits: dict[str, Any], key: str, default: int) -> int:
 def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", force: bool = False) -> dict[str, Any]:
     episode = load_config(_abs(episode_path))
     task = load_json(_abs(episode["task"]))
+    validate_task(task)
+    validate_episode(episode)
 
     episode_id = _validate_episode_id(episode["episode_id"])
 
@@ -195,10 +200,20 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
     pricing_known = bool(pricing) and (input_price > 0 or output_price > 0)
     budget_enforced = not (max_usd > 0 and not pricing_known)
 
-    tool_versions = {
-        name: str((TOOL_MANIFESTS.get(name) or {}).get("version", "unknown"))
-        for name in requested
+    registry = build_registry(workspace, initial_source, requested)
+    tool_versions = registry.tool_versions()
+
+    sampling = episode.get("sampling") or {}
+    task_planner = task.get("planner") or {}
+    episode_planner = episode.get("planner") or {}
+    planner_cfg = {
+        **(task_planner if isinstance(task_planner, dict) else {}),
+        **(episode_planner if isinstance(episode_planner, dict) else {}),
     }
+    planner_enabled = bool(planner_cfg.get("enabled", False))
+    planner_result = None
+    external_plan: dict[str, Any] | None = None
+    plan_source = "agent"
 
     plan: dict[str, Any] | None = None
     plan_written = False
@@ -218,7 +233,13 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
     start_snapshot: dict[str, Any] = {}
     seed_sent = False
 
-    def emit_llm_call(action: Any, step_no: int, parent_id: str | None, delta_cost: float) -> bool:
+    def emit_llm_call(
+        action: Any,
+        step_no: int,
+        parent_id: str | None,
+        delta_cost: float,
+        phase: str = "exec",
+    ) -> bool:
         """Write one llm_call per real provider request (plan/tool batch/submit).
 
         Returns True when the action actually came from a model.  Queued
@@ -234,7 +255,7 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
         response_model = getattr(action, "response_model", None)
         fingerprint = getattr(action, "system_fingerprint", None)
         version = fingerprint or response_model
-        if resolved_model_version is None and version:
+        if phase == "exec" and resolved_model_version is None and version:
             resolved_model_version = version
         if pricing_known:
             cost_usd += round(delta_cost, 9)
@@ -243,6 +264,7 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
             "step_id": step_no,
             "node_id": f"l{step_no}",
             "parent_id": parent_id,
+            "phase": phase,
             "model": action.model,
             "model_version": version,
             "response_model": response_model,
@@ -298,9 +320,68 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
             allowed=requested,
             initial_source=initial_source,
             permissions=permissions,
+            registry=registry,
+            sampling=sampling,
+            measurement_location=measurement_location,
         )
         start_snapshot = tools.snapshot()
-        agent = make_agent(episode["agent"], tools.list_tools(), ROOT, plan_track=plan_track, seed=seed)
+
+        if planner_enabled:
+            planner = Planner(
+                planner_cfg,
+                tools.list_tools(),
+                task_id=task["task_id"],
+                episode_id=episode_id,
+                prompt=task["prompt"],
+                budget=effective_limits,
+                pricing=pricing,
+            )
+            planner_result = planner.plan()
+            external_plan = planner_result.plan
+            plan = external_plan
+            plan_source = "planner"
+            (run_dir / "plan.json").write_text(
+                json.dumps(plan, ensure_ascii=False, indent=2), encoding="utf-8",
+            )
+            plan_written = True
+            trace.write({
+                "type": "plan",
+                "step_id": 0,
+                "node_id": "plan-1",
+                "phase": "plan",
+                "plan_id": plan.get("plan_id"),
+                "source": plan.get("source"),
+                "planner_provider": planner_cfg.get("provider"),
+                "planner_model": planner_cfg.get("model"),
+                "payload": [step.get("action") for step in plan.get("steps", [])],
+                "edges": plan.get("edges", []),
+                "usage": planner_result.usage,
+                "latency_ms": planner_result.latency_ms,
+                "cost_usd": planner_result.cost_usd,
+                "parse_retries": planner_result.parse_retries,
+                "status": "ok",
+            })
+            emit_llm_call(
+                Action(
+                    kind="plan",
+                    usage=planner_result.usage,
+                    latency_ms=planner_result.latency_ms,
+                    model=planner_result.model,
+                    request_id=planner_result.request_id,
+                    response_model=planner_result.response_model,
+                    system_fingerprint=planner_result.system_fingerprint,
+                ),
+                0,
+                None,
+                planner_result.cost_usd or 0.0,
+                phase="plan",
+            )
+            last_node = "plan-1"
+
+        agent = make_agent(
+            episode["agent"], tools.list_tools(), ROOT,
+            plan_track=plan_track, seed=seed, external_plan=external_plan,
+        )
         while step < max_steps:
             step += 1
             t0 = time.perf_counter()
@@ -341,6 +422,8 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
             if action.kind == "plan":
                 if not plan_track:
                     raise RuntimeError("agent returned a plan but task.plan_track is false")
+                if external_plan is not None:
+                    raise RuntimeError("executor tried to replace the planner's plan.json")
                 if step != 1:
                     raise RuntimeError("plan must be the first action")
                 plan = {
@@ -403,8 +486,20 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
                     "rss_mb": obs.rss_mb,
                     "gpu_mem_mb": obs.gpu_mem_mb,
                     "resource_scope": obs.resource_scope,
-                    "exec_mode": "local_deterministic",
+                    "client_footprint": obs.client_footprint,
+                    "server_footprint": obs.server_footprint,
+                    "authoritative": bool(obs.meta.get("authoritative", bool(obs.client_footprint))),
+                    "network_rtt_ms": obs.network_rtt_ms,
+                    "network_path": "local" if obs.meta.get("exec_mode") == "local_deterministic" else "remote",
+                    "server_instance": None,
+                    "image_digest": None,
+                    "exec_mode": str(obs.meta.get("exec_mode") or "local_deterministic"),
                     "measurement_location": measurement_location,
+                    "failure_origin": obs.failure_origin,
+                    "retryable": obs.retryable,
+                    "attempt": obs.attempt,
+                    "retry_count": obs.retry_count,
+                    "idempotency_key": obs.idempotency_key,
                     "env_hash": ehash,
                     "error": obs.error,
                     "content_len": len(obs.content),
@@ -468,11 +563,33 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
             }
 
     plan_present = (run_dir / "plan.json").exists()
+    trace_events: list[dict[str, Any]] = []
+    if trace.path.exists():
+        for line in trace.path.read_text(encoding="utf-8").splitlines():
+            if line.strip():
+                try:
+                    trace_events.append(json.loads(line))
+                except json.JSONDecodeError:
+                    continue
+    plan_cost = planner_result.cost_usd if planner_result is not None else 0.0
+    exec_cost = (
+        round(max(cost_usd - float(plan_cost or 0.0), 0.0), 9)
+        if pricing_known else None
+    )
     evaluation.update({
         "task_id": task["task_id"],
         "episode_id": episode_id,
         "plan_present": plan_present,
+        "plan_source": plan_source,
         "status_detail": status,
+        "plan_alignment": compute_alignment(plan, trace_events),
+        "footprint_summary": footprint_summary(trace_events),
+        "failure_summary": failure_summary(trace_events),
+        "cost": {
+            "plan_usd": round(float(plan_cost), 9) if pricing_known else None,
+            "exec_usd": exec_cost,
+            "total_usd": round(cost_usd, 9) if pricing_known else None,
+        },
     })
     (run_dir / "eval.json").write_text(
         json.dumps(evaluation, ensure_ascii=False, indent=2), encoding="utf-8",
@@ -525,12 +642,33 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
         "workspace_start": start_snapshot,
         "workspace_end": end_snapshot,
         "network_rtt_ms": None,
-        "sampling_overhead_ms": None,
+        "sampling": sampling,
+        "sampling_overhead_ms": (
+            round(float(getattr(tools, "footprint_overhead_ms", 0.0) or 0.0), 3)
+            if tools is not None else None
+        ),
+        "planner": planner_cfg if planner_enabled else None,
+        "plan_source": plan_source,
+        "plan_cost_usd": round(float(plan_cost or 0.0), 9) if pricing_known else None,
+        "exec_cost_usd": (
+            round(max(cost_usd - float(plan_cost or 0.0), 0.0), 9)
+            if pricing_known else None
+        ),
         "resource_measurement": {
-            "cpu": "process cpu_time delta / wall time, percent of one core",
-            "rss": "process RSS",
-            "gpu_mem": "process if NVML exposes it, else device-wide",
+            "cpu": "process-tree cpu_time delta / wall time, percent of one core",
+            "rss": "process-tree RSS peak",
+            "system_mem": "host used memory peak",
+            "gpu_mem": "process if NVML exposes it, else device-wide; null when unavailable",
+            "sampling_hz": "20-50 Hz background thread during each tool call",
+            "authoritative_location": "local_baremetal",
         },
+        "data_card": {
+            "task_source": task.get("source"),
+            "license": task.get("license"),
+            "contains_personal_data": False,
+            "contains_secrets": False,
+        },
+        "git_commit": os.environ.get("RUNNER_GIT_COMMIT"),
         "status": status,
         "error": error,
     }

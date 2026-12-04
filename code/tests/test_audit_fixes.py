@@ -187,7 +187,8 @@ class LlmCallTraceTest(unittest.TestCase):
         self.assertEqual(end["tokens"], 660)
         self.assertEqual(end["cost_usd"], meta["cost_usd"])
         self.assertIsNone(meta["network_rtt_ms"])
-        self.assertIsNone(meta["sampling_overhead_ms"])
+        self.assertIsNotNone(meta["sampling_overhead_ms"])
+        self.assertGreaterEqual(meta["sampling_overhead_ms"], 0.0)
         self.assertTrue(meta["seed_sent"])
         self.assertFalse(meta["seed_effective"])
 

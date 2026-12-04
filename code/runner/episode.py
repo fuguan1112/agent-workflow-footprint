@@ -40,4 +40,12 @@ class Observation:
     rss_mb: float | None = None
     gpu_mem_mb: float | None = None
     resource_scope: dict[str, str] = field(default_factory=dict)
+    client_footprint: dict[str, Any] = field(default_factory=dict)
+    server_footprint: dict[str, Any] | None = None
+    network_rtt_ms: float | None = None
+    failure_origin: str = ""
+    retryable: bool = False
+    attempt: int = 1
+    retry_count: int = 0
+    idempotency_key: str | None = None
     meta: dict[str, Any] = field(default_factory=dict)
