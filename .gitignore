@@ -4,6 +4,7 @@
 !/README.md
 !/设计方案.md
 !/B1开工说明.md
+!/B1验收/
 !/notes/
 /notes/*
 !/notes/调研报告_第1周.md
@@ -13,6 +14,7 @@
 !/code/tasks/
 !/code/episodes/
 !/code/tests/
+!/code/scripts/
 !/code/.vscode/
 !/code/requirements.txt
 !/code/.env.example

@@ -1779,6 +1779,33 @@ class ToolRuntime:
         required = self.permissions.get(name, {}).get("require_approval", [])
         return op in {str(x) for x in required}
 
+    def _policy_meta(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
+        """Keep a rejected call labelled like the tool it belongs to.
+
+        Policy failures happen before an adapter runs, so they have no
+        adapter metadata. Without this helper a local schema error would be
+        recorded as a remote, non-authoritative call.
+        """
+        manifest = self._manifests.get(name, {})
+        exec_mode = str(manifest.get("exec_mode") or self.exec_mode)
+        adapter = self.registry._adapters.get(name)
+        remote_tool = bool(getattr(adapter, "remote_tool", False))
+        if remote_tool:
+            network_path = "local_loopback_twin"
+        elif exec_mode in {"local_deterministic", "mcp_stdio", "local_http"}:
+            network_path = "local"
+        else:
+            network_path = "remote"
+        return {
+            "op": args.get("op"),
+            "path": args.get("path"),
+            "db": args.get("db"),
+            "authoritative": bool(self.authoritative and not remote_tool),
+            "exec_mode": exec_mode,
+            "network_path": network_path,
+            "remote_tool": remote_tool,
+        }
+
     def call(self, name: str, args: dict[str, Any] | None) -> Observation:
         args = args or {}
         if name not in self._manifests or name not in self.allowed:
@@ -1786,6 +1813,7 @@ class ToolRuntime:
                 kind="tool_result", tool=name, status="error",
                 error=f"tool not allowed: {name}",
                 failure_origin="policy",
+                meta=self._policy_meta(name, args),
             )
 
         schema_error = _schema_error(self._manifests[name].get("input_schema") or {}, args)
@@ -1794,7 +1822,7 @@ class ToolRuntime:
                 kind="tool_result", tool=name, status="error",
                 error=f"invalid args for {name}: {schema_error}",
                 failure_origin="policy",
-                meta={"op": args.get("op"), "path": args.get("path")},
+                meta=self._policy_meta(name, args),
             )
 
         op = str(args.get("op", ""))
@@ -1803,14 +1831,14 @@ class ToolRuntime:
                 kind="tool_result", tool=name, status="error",
                 error=f"invalid args for {name}: field 'content' is required when op='write'",
                 failure_origin="policy",
-                meta={"op": op, "path": args.get("path")},
+                meta=self._policy_meta(name, args),
             )
         if op not in self._allowed_ops(name):
             return Observation(
                 kind="tool_result", tool=name, status="error",
                 error=f"op not permitted for {name}: {op!r}",
                 failure_origin="policy",
-                meta={"op": op, "path": args.get("path"), "db": args.get("db")},
+                meta=self._policy_meta(name, args),
             )
         required = (self._manifests[name].get("required_by_op") or {}).get(op, [])
         for field in required:
@@ -1819,7 +1847,7 @@ class ToolRuntime:
                     kind="tool_result", tool=name, status="error",
                     error=f"invalid args for {name}: field '{field}' is required when op='{op}'",
                     failure_origin="policy",
-                    meta={"op": op, "path": args.get("path"), "db": args.get("db")},
+                    meta=self._policy_meta(name, args),
                 )
         if self._requires_approval(name, op):
             approved = bool(self.approver and self.approver(name, op, args))
@@ -1828,7 +1856,7 @@ class ToolRuntime:
                     kind="tool_result", tool=name, status="error",
                     error=f"approval required for {name}.{op}",
                     failure_origin="policy",
-                    meta={"op": op, "path": args.get("path")},
+                    meta=self._policy_meta(name, args),
                 )
 
         idem_src = json.dumps([name, args], ensure_ascii=False, sort_keys=True)
