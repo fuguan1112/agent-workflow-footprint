@@ -1,0 +1,40 @@
+{
+  "episode_id": "dr-001-deepseek-01",
+  "task": "tasks/dr-001/task.json",
+  "agent": {
+    "kind": "openai",
+    "model": "deepseek-flash",
+    "base_url": "https://api.deepseek.com",
+    "api_key_env": "DEEPSEEK_API_KEY",
+    "temperature": 0.2
+  },
+  "planner": {
+    "enabled": true,
+    "provider": "deepseek",
+    "model": "deepseek-v4-pro",
+    "base_url": "https://api.deepseek.com",
+    "api_key_env": "DEEPSEEK_API_KEY",
+    "temperature": 0.2,
+    "max_tokens": 1200,
+    "timeout_s": 120
+  },
+  "limits": {
+    "max_steps": 12,
+    "max_tool_calls": 8,
+    "max_tokens": 30000,
+    "max_usd": 0.05
+  },
+  "pricing": {
+    "input_per_1m": 0.28,
+    "output_per_1m": 0.42
+  },
+  "sampling": {
+    "hz": 50
+  },
+  "tools": [
+    "fs",
+    "sqlite"
+  ],
+  "seed": 0,
+  "parallelism": 1
+}

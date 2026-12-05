@@ -1,0 +1,5 @@
+region,issue,db_total_cents,db_count,csv_total_cents,csv_count
+APAC,missing_in_db,,,1234567,10
+Central,missing_in_csv,784992582,15686,,
+East,amount_mismatch,783825681,15687,783838026,15687
+West,count_mismatch,784358891,15685,784358891,15686
