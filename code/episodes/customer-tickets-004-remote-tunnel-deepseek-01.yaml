@@ -1,0 +1,46 @@
+{
+  "episode_id": "customer-tickets-004-remote-tunnel-deepseek-01",
+  "task": "tasks/customer-tickets-004/task.json",
+  "agent": {
+    "kind": "openai",
+    "model": "deepseek-flash",
+    "base_url": "https://api.deepseek.com",
+    "api_key_env": "DEEPSEEK_API_KEY",
+    "temperature": 0.2
+  },
+  "planner": {
+    "enabled": true,
+    "provider": "deepseek",
+    "model": "deepseek-v4-pro",
+    "base_url": "https://api.deepseek.com",
+    "api_key_env": "DEEPSEEK_API_KEY",
+    "temperature": 0.2,
+    "max_tokens": 100000,
+    "timeout_s": 120
+  },
+  "limits": {
+    "max_steps": 10,
+    "max_tool_calls": 15,
+    "max_tokens": 100000,
+    "max_usd": 0.02
+  },
+  "pricing": {
+    "input_per_1m": 0.28,
+    "output_per_1m": 0.42
+  },
+  "sampling": {
+    "hz": 50
+  },
+  "tools": [
+    "tickets.api"
+  ],
+  "tool_options": {
+    "tickets.api": {
+      "remote_tool": true,
+      "remote_base_url": "http://127.0.0.1:18101",
+      "remote_network_path_label": "remote_http_via_ssh_tunnel"
+    }
+  },
+  "seed": 0,
+  "parallelism": 1
+}
