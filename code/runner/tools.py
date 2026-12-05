@@ -1232,7 +1232,17 @@ class TicketsApiAdapter(ToolAdapter):
             Path(initial_source).resolve() if initial_source is not None else None
         )
         self.options = dict(options or {})
-        self.remote_tool = bool(self.options.get("remote_tool", False))
+        self.remote_base_url = str(self.options.get("remote_base_url") or "").rstrip("/")
+        self.remote_network_path_label = str(
+            self.options.get("remote_network_path_label") or "remote_http"
+        )
+        self.remote_server_instance = str(self.options.get("server_instance") or "")
+        self.remote_image_digest = str(self.options.get("image_digest") or "")
+        # A configured remote endpoint is a real remote tool; remote_tool=true
+        # without an endpoint is the older loopback-twin label.
+        self.remote_tool = bool(self.options.get("remote_tool", False)) or bool(
+            self.remote_base_url
+        )
         self.retry_429 = bool(self.options.get("retry_429", False))
         self.fault = str(self.options.get("fault") or "")
         self.max_retries = max(0, int(self.options.get("max_retries", 3) or 0))
@@ -1242,8 +1252,9 @@ class TicketsApiAdapter(ToolAdapter):
         self._log_handle: Any = None
         self._lock = threading.RLock()
         self.last_meta: dict[str, Any] = {}
-        self.server_instance = ""
-        self.image_digest = hashlib.sha256(
+        self._remote_ready = False
+        self.server_instance = self.remote_server_instance
+        self.image_digest = self.remote_image_digest or hashlib.sha256(
             (Path(__file__).parent / "ticket_service.py").read_bytes()
         ).hexdigest()[:16]
 
@@ -1259,7 +1270,35 @@ class TicketsApiAdapter(ToolAdapter):
         except OSError:
             return ""
 
+    def _ensure_remote(self) -> None:
+        """Probe a configured remote endpoint; never spawn a local server."""
+
+        with self._lock:
+            if self._remote_ready:
+                return
+            deadline = time.time() + 5.0
+            last_error = ""
+            while time.time() < deadline:
+                try:
+                    with urllib.request.urlopen(
+                        f"{self.remote_base_url}/health", timeout=2
+                    ) as response:
+                        if int(response.status) == 200:
+                            self._remote_ready = True
+                            if not self.server_instance:
+                                self.server_instance = self.remote_base_url
+                            return
+                except Exception as exc:  # noqa: BLE001 - collect the cause
+                    last_error = f"{type(exc).__name__}: {exc}"
+                    time.sleep(0.2)
+            raise RuntimeError(
+                f"tickets.api remote endpoint unreachable: {self.remote_base_url} ({last_error})"
+            )
+
     def _ensure(self) -> None:
+        if self.remote_base_url:
+            self._ensure_remote()
+            return
         with self._lock:
             if self._process is not None and self._process.poll() is None and self._port:
                 return
@@ -1332,6 +1371,8 @@ class TicketsApiAdapter(ToolAdapter):
     @property
     def base_url(self) -> str:
         self._ensure()
+        if self.remote_base_url:
+            return self.remote_base_url
         return f"http://127.0.0.1:{self._port}"
 
     def _stop(self) -> None:
@@ -1382,11 +1423,16 @@ class TicketsApiAdapter(ToolAdapter):
             "http_attempts": [dict(item) for item in attempts],
             "failure_origin": failure_origin,
             "retryable": failure_origin in {"service_injected", "network", "service"},
-            "network_path": "local_loopback_twin" if self.remote_tool else "local",
+            "network_path": (
+                self.remote_network_path_label
+                if self.remote_base_url
+                else ("local_loopback_twin" if self.remote_tool else "local")
+            ),
             "server_instance": self.server_instance,
             "image_digest": self.image_digest,
+            "remote_base_url": self.remote_base_url,
             "authoritative": not self.remote_tool,
-            "exec_mode": "local_http",
+            "exec_mode": "remote_http" if self.remote_base_url else "local_http",
             "remote_tool": self.remote_tool,
             "server_footprint": None,
             "resource_scope": {"client": "runner_process_tree"} if self.remote_tool else {},
@@ -1400,7 +1446,11 @@ class TicketsApiAdapter(ToolAdapter):
         idempotency_key: str = "",
     ) -> tuple[int, Any]:
         self._ensure()
-        url = f"http://127.0.0.1:{self._port}{path}"
+        url = (
+            f"{self.remote_base_url}{path}"
+            if self.remote_base_url
+            else f"http://127.0.0.1:{self._port}{path}"
+        )
         attempts: list[dict[str, Any]] = []
         max_attempts = 1 + (self.max_retries if self.retry_429 else 0)
         for attempt in range(1, max_attempts + 1):
@@ -1523,6 +1573,16 @@ class TicketsApiAdapter(ToolAdapter):
         raise ValueError(f"unknown op: {op!r}")
 
     def reset(self) -> dict[str, Any]:
+        if self.remote_base_url:
+            # The remote service owns its world directory; POST /reset is the
+            # only safe way to restore it from here.
+            self._request("POST", "/reset")
+            return {
+                "ok": True,
+                "name": "tickets.api",
+                "reset_policy": "remote_endpoint_reset",
+                "remote_base_url": self.remote_base_url,
+            }
         with self._lock:
             self._stop()
             if self.initial_source is not None and (self.initial_source / "world").exists():
@@ -1542,11 +1602,20 @@ class TicketsApiAdapter(ToolAdapter):
     def health(self) -> dict[str, Any]:
         try:
             _, payload = self._request("GET", "/health")
-            return {"ok": True, "name": "tickets.api", "port": self._port, **(payload or {})}
+            return {
+                "ok": True,
+                "name": "tickets.api",
+                "port": self._port,
+                "remote_base_url": self.remote_base_url or None,
+                **(payload or {}),
+            }
         except Exception as exc:  # noqa: BLE001 - health is diagnostic
             return {"ok": False, "name": "tickets.api", "error": f"{type(exc).__name__}: {exc}"}
 
     def close(self) -> None:
+        if self.remote_base_url:
+            # This service does not belong to the episode; leave it running.
+            return
         with self._lock:
             self._stop()
 
@@ -1854,7 +1923,13 @@ class ToolRuntime:
         exec_mode = str(manifest.get("exec_mode") or self.exec_mode)
         adapter = self.registry._adapters.get(name)
         remote_tool = bool(getattr(adapter, "remote_tool", False))
-        if remote_tool:
+        remote_base_url = str(getattr(adapter, "remote_base_url", "") or "")
+        if remote_base_url:
+            network_path = str(
+                getattr(adapter, "remote_network_path_label", "remote_http") or "remote_http"
+            )
+            exec_mode = "remote_http"
+        elif remote_tool:
             network_path = "local_loopback_twin"
         elif exec_mode in {"local_deterministic", "mcp_stdio", "local_http"}:
             network_path = "local"
@@ -1868,6 +1943,7 @@ class ToolRuntime:
             "exec_mode": exec_mode,
             "network_path": network_path,
             "remote_tool": remote_tool,
+            "remote_base_url": remote_base_url,
         }
 
     def call(self, name: str, args: dict[str, Any] | None) -> Observation:
@@ -1998,6 +2074,7 @@ class ToolRuntime:
                 "server_processing_ms": adapter_meta.get("server_processing_ms"),
                 "http_attempts": adapter_meta.get("http_attempts") or [],
                 "remote_tool": bool(adapter_meta.get("remote_tool", False)),
+                "remote_base_url": adapter_meta.get("remote_base_url"),
             },
         )
 

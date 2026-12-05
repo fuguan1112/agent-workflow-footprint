@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "tickets": {
+    "T-4001": {
+      "ticket_id": "T-4001",
+      "priority": "normal",
+      "status": "pending",
+      "assignee": "",
+      "notes": []
+    }
+  },
+  "refunds": [],
+  "audit": [],
+  "idempotency": {}
+}

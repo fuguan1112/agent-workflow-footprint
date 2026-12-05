@@ -1,0 +1,87 @@
+{
+  "version": "0.2",
+  "task_id": "customer-tickets-004",
+  "family": "customer_tickets",
+  "source": "synthetic",
+  "license": "CC-BY-4.0",
+  "state_scope": "remote_episode_local",
+  "min_resource_tier": "T1",
+  "plan_track": true,
+  "prompt": "你在远端工单服务（由用户部署在云服务器上的 tickets.api 端点）中处理工单 T-4001：先用 tickets.api 读取工单，确认当前 priority=normal、status=pending；然后把 priority 改为 high、status 改为 open，并追加一条 note（内容自行选择，但要非空）；最后重新读取工单和审计记录，确认 priority/status 已更新、notes 有 1 条、审计有 1 条。只允许通过 tickets.api 修改工单，不要直接改 world/tickets/state.json。这个端点由 episode 的 tool_options 指定，是远端 HTTP 服务而不是本地回环替身；network_path 的具体标签由 episode 配置决定，不要虚构云侧测量结论。",
+  "tools": [
+    "tickets.api"
+  ],
+  "success_check": [
+    {
+      "type": "http_state",
+      "name": "ticket_updated_remote",
+      "base_url": "tool:tickets.api",
+      "path": "/tickets/T-4001",
+      "expected_subset": {
+        "ticket_id": "T-4001",
+        "priority": "high",
+        "status": "open",
+        "notes_count": 1
+      }
+    },
+    {
+      "type": "http_state",
+      "name": "audit_one_record_remote",
+      "base_url": "tool:tickets.api",
+      "path": "/tickets/T-4001/audit",
+      "expected_subset": {
+        "ticket_id": "T-4001",
+        "count": 1
+      }
+    },
+    {
+      "type": "trace_assert",
+      "name": "remote_tool_called",
+      "event": "tool_call",
+      "where": {
+        "tool": "tickets.api",
+        "remote_tool": true
+      },
+      "min_count": 1
+    },
+    {
+      "type": "trace_assert",
+      "name": "remote_http_exec_mode",
+      "event": "tool_call",
+      "where": {
+        "tool": "tickets.api",
+        "exec_mode": "remote_http"
+      },
+      "min_count": 1
+    },
+    {
+      "type": "trace_assert",
+      "name": "remote_not_authoritative",
+      "event": "tool_call",
+      "where": {
+        "tool": "tickets.api",
+        "authoritative": false
+      },
+      "min_count": 1
+    }
+  ],
+  "budget": {
+    "max_steps": 10,
+    "max_tool_calls": 15,
+    "max_tokens": 100000,
+    "max_usd": 0.02
+  },
+  "initial_state": {
+    "source": "tasks/customer-tickets-004/initial"
+  },
+  "planner": {
+    "enabled": true,
+    "provider": "deepseek",
+    "model": "deepseek-v4-pro",
+    "base_url": "https://api.deepseek.com",
+    "api_key_env": "DEEPSEEK_API_KEY",
+    "temperature": 0.2,
+    "max_tokens": 100000,
+    "timeout_s": 120
+  }
+}
