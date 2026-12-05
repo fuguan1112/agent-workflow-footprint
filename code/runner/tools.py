@@ -13,15 +13,24 @@ import json
 import os
 import shutil
 import sqlite3
+import socket
 import subprocess
 import sys
+import threading
 import time
+import urllib.error
+import urllib.parse
+import urllib.request
 import zipfile
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
 from .episode import Observation
 from .observe import FootprintSampler, ResourceSampler
+
+def _utc_now() -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
 
 FS_MANIFEST: dict[str, Any] = {
     "name": "fs",
@@ -192,6 +201,77 @@ PYTEST_MANIFEST: dict[str, Any] = {
     "exec_mode": "local_deterministic",
 }
 
+
+TICKETS_API_MANIFEST: dict[str, Any] = {
+    "name": "tickets.api",
+    "version": "0.1.0",
+    "description": "Local HTTP ticket service. op=health/reset/state/get_ticket/list_tickets/patch_ticket/get_audit/create_refund/get_refund/list_refunds.",
+    "input_schema": {
+        "type": "object",
+        "properties": {
+            "op": {"type": "string", "enum": [
+                "health", "reset", "state", "get_ticket", "list_tickets",
+                "patch_ticket", "get_audit", "create_refund", "get_refund", "list_refunds",
+            ]},
+            "ticket_id": {"type": "string"},
+            "fields": {"type": "object"},
+            "note": {"type": "string"},
+            "order_id": {"type": "string"},
+            "amount_cents": {"type": "integer"},
+            "reason": {"type": "string"},
+            "approval_id": {"type": "string"},
+            "idempotency_key": {"type": "string"},
+        },
+        "required": ["op"],
+    },
+    "side_effect": "read_write",
+    "allowed_operations": [
+        "health", "reset", "state", "get_ticket", "list_tickets",
+        "patch_ticket", "get_audit", "create_refund", "get_refund", "list_refunds",
+    ],
+    "required_by_op": {
+        "get_ticket": ["ticket_id"],
+        "patch_ticket": ["ticket_id"],
+        "get_audit": ["ticket_id"],
+        "create_refund": ["order_id", "amount_cents"],
+        "get_refund": ["order_id"],
+    },
+    "resource_class": "R2",
+    "state_scope": "episode_local",
+    "source": "local_stdlib_http",
+    "license": "MIT",
+    "reset_policy": "copy_initial_state",
+    "exec_mode": "local_http",
+    "protocol": "http_json_v1",
+}
+
+APPROVAL_MANIFEST: dict[str, Any] = {
+    "name": "approval.local",
+    "version": "0.1.0",
+    "description": "Local policy approval gate. op=request; returns approve/deny and records one approval row.",
+    "input_schema": {
+        "type": "object",
+        "properties": {
+            "op": {"type": "string", "enum": ["request"]},
+            "operation": {"type": "string", "enum": ["refund"]},
+            "order_id": {"type": "string"},
+            "amount_cents": {"type": "integer"},
+            "customer_tier": {"type": "string"},
+            "reason": {"type": "string"},
+        },
+        "required": ["op"],
+    },
+    "side_effect": "read_write",
+    "allowed_operations": ["request"],
+    "required_by_op": {"request": ["operation", "order_id", "amount_cents"]},
+    "resource_class": "R0",
+    "state_scope": "episode_local",
+    "source": "local_policy",
+    "license": "MIT",
+    "reset_policy": "none",
+    "exec_mode": "local_deterministic",
+}
+
 TOOL_MANIFESTS: dict[str, dict[str, Any]] = {
     "fs": FS_MANIFEST,
     "sqlite": SQLITE_MANIFEST,
@@ -200,6 +280,8 @@ TOOL_MANIFESTS: dict[str, dict[str, Any]] = {
     "sqlite.mcp": SQLITE_MCP_MANIFEST,
     "git.local": GIT_MANIFEST,
     "pytest.local": PYTEST_MANIFEST,
+    "tickets.api": TICKETS_API_MANIFEST,
+    "approval.local": APPROVAL_MANIFEST,
 }
 
 _TYPE_CHECKS: dict[str, Callable[[Any], bool]] = {
@@ -1105,6 +1187,411 @@ class PytestAdapter(ToolAdapter):
         }
 
 
+class TicketsApiAdapter(ToolAdapter):
+    """HTTP adapter for the episode-local ticket service.
+
+    The service is a local standard-library HTTP twin.  When options set
+    remote_tool=true the run is explicitly labelled a loopback twin: the
+    client footprint is measured, the server footprint is null and the run is
+    not claimed to be an authoritative cloud measurement.
+    """
+
+    manifest = TICKETS_API_MANIFEST
+
+    def __init__(
+        self,
+        workspace: str | Path,
+        initial_source: str | Path | None = None,
+        options: dict[str, Any] | None = None,
+    ) -> None:
+        super().__init__()
+        self.workspace = Path(workspace).resolve()
+        self.workspace.mkdir(parents=True, exist_ok=True)
+        self.initial_source = (
+            Path(initial_source).resolve() if initial_source is not None else None
+        )
+        self.options = dict(options or {})
+        self.remote_tool = bool(self.options.get("remote_tool", False))
+        self.retry_429 = bool(self.options.get("retry_429", False))
+        self.fault = str(self.options.get("fault") or "")
+        self.max_retries = max(0, int(self.options.get("max_retries", 3) or 0))
+        self._process: subprocess.Popen[bytes] | None = None
+        self._port: int | None = None
+        self._log_path = self.workspace / "world" / "tickets" / "service.log"
+        self._log_handle: Any = None
+        self._lock = threading.RLock()
+        self.last_meta: dict[str, Any] = {}
+        self.server_instance = ""
+        self.image_digest = hashlib.sha256(
+            (Path(__file__).parent / "ticket_service.py").read_bytes()
+        ).hexdigest()[:16]
+
+    @staticmethod
+    def _free_port() -> int:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            sock.bind(("127.0.0.1", 0))
+            return int(sock.getsockname()[1])
+
+    def _log_tail(self) -> str:
+        try:
+            return self._log_path.read_text(encoding="utf-8", errors="replace")[-2000:]
+        except OSError:
+            return ""
+
+    def _ensure(self) -> None:
+        with self._lock:
+            if self._process is not None and self._process.poll() is None and self._port:
+                return
+            world_dir = self.workspace / "world"
+            world_dir.mkdir(parents=True, exist_ok=True)
+            self._log_path.parent.mkdir(parents=True, exist_ok=True)
+            port = self._free_port()
+            command = [
+                sys.executable, "-m", "runner.ticket_service",
+                "--world-dir", str(world_dir),
+                "--host", "127.0.0.1",
+                "--port", str(port),
+            ]
+            if self.fault:
+                command.extend(["--fault", self.fault])
+            code_root = str(Path(__file__).resolve().parents[1])
+            env = os.environ.copy()
+            env["PYTHONPATH"] = code_root + os.pathsep + env.get("PYTHONPATH", "")
+            self._log_handle = self._log_path.open("ab")
+            try:
+                self._process = subprocess.Popen(
+                    command,
+                    cwd=code_root,
+                    env=env,
+                    stdout=self._log_handle,
+                    stderr=subprocess.STDOUT,
+                )
+            finally:
+                # The child owns its duplicate handle; keeping the parent copy
+                # open would block deleting service.log on Windows.
+                self._log_handle.close()
+                self._log_handle = None
+            self._port = port
+            self.server_instance = f"tickets-api-{port}"
+            deadline = time.time() + 20.0
+            while time.time() < deadline:
+                if self._process.poll() is not None:
+                    tail = self._log_tail()
+                    self._stop()
+                    raise RuntimeError(f"tickets.api failed to start: {tail}")
+                try:
+                    with urllib.request.urlopen(
+                        f"http://127.0.0.1:{port}/health", timeout=0.5
+                    ) as response:
+                        if int(response.status) == 200:
+                            return
+                except Exception:
+                    time.sleep(0.05)
+            tail = self._log_tail()
+            self._stop()
+            raise RuntimeError(f"tickets.api health check timed out: {tail}")
+
+    @property
+    def base_url(self) -> str:
+        self._ensure()
+        return f"http://127.0.0.1:{self._port}"
+
+    def _stop(self) -> None:
+        process = self._process
+        self._process = None
+        if process is not None:
+            try:
+                process.terminate()
+                process.wait(timeout=3)
+            except Exception:
+                try:
+                    process.kill()
+                    process.wait(timeout=3)
+                except Exception:
+                    pass
+        if self._log_handle is not None:
+            try:
+                self._log_handle.close()
+            except Exception:
+                pass
+            self._log_handle = None
+        self._port = None
+
+    def _set_meta(self, attempts: list[dict[str, Any]], failure_origin: str) -> None:
+        last = attempts[-1] if attempts else {}
+        self.last_meta = {
+            "http_status": last.get("status"),
+            "network_rtt_ms": last.get("network_rtt_ms"),
+            "server_processing_ms": last.get("server_processing_ms"),
+            "attempt": int(last.get("attempt") or 1),
+            "retry_count": max(0, len(attempts) - 1),
+            "http_attempts": [dict(item) for item in attempts],
+            "failure_origin": failure_origin,
+            "retryable": failure_origin in {"service_injected", "network", "service"},
+            "network_path": "local_loopback_twin" if self.remote_tool else "local",
+            "server_instance": self.server_instance,
+            "image_digest": self.image_digest,
+            "authoritative": not self.remote_tool,
+            "exec_mode": "local_http",
+            "remote_tool": self.remote_tool,
+            "server_footprint": None,
+            "resource_scope": {"client": "runner_process_tree"} if self.remote_tool else {},
+        }
+
+    def _request(
+        self,
+        method: str,
+        path: str,
+        body: dict[str, Any] | None = None,
+        idempotency_key: str = "",
+    ) -> tuple[int, Any]:
+        self._ensure()
+        url = f"http://127.0.0.1:{self._port}{path}"
+        attempts: list[dict[str, Any]] = []
+        max_attempts = 1 + (self.max_retries if self.retry_429 else 0)
+        for attempt in range(1, max_attempts + 1):
+            data = None if body is None else json.dumps(body, ensure_ascii=False).encode("utf-8")
+            headers = {"Accept": "application/json"}
+            if data is not None:
+                headers["Content-Type"] = "application/json"
+            if idempotency_key:
+                headers["Idempotency-Key"] = idempotency_key
+            request = urllib.request.Request(url, data=data, headers=headers, method=method)
+            started = time.perf_counter_ns()
+            try:
+                with urllib.request.urlopen(request, timeout=20) as response:
+                    status = int(response.status)
+                    raw = response.read().decode("utf-8")
+                    server_ms = self._server_ms(response.headers.get("X-Processing-Time-Ms"))
+                elapsed = (time.perf_counter_ns() - started) / 1e6
+                attempts.append({
+                    "attempt": attempt, "status": status, "network_rtt_ms": round(elapsed, 3),
+                    "server_processing_ms": server_ms, "failure_origin": "", "retryable": False,
+                })
+                recovered = any(item.get("status") == 429 for item in attempts)
+                self._set_meta(attempts, "service_injected" if recovered else "")
+                payload = json.loads(raw) if raw.strip() else None
+                return status, payload
+            except urllib.error.HTTPError as exc:
+                raw = exc.read().decode("utf-8", "replace")
+                status = int(exc.code)
+                server_ms = self._server_ms(exc.headers.get("X-Processing-Time-Ms") if exc.headers else None)
+                elapsed = (time.perf_counter_ns() - started) / 1e6
+                origin = (
+                    "service_injected" if status == 429
+                    else ("policy" if status in {400, 403, 409} else "tool")
+                )
+                attempts.append({
+                    "attempt": attempt, "status": status, "network_rtt_ms": round(elapsed, 3),
+                    "server_processing_ms": server_ms, "failure_origin": origin, "retryable": status == 429,
+                })
+                if status == 429 and self.retry_429 and attempt < max_attempts:
+                    time.sleep(0.2 * (2 ** (attempt - 1)))
+                    continue
+                self._set_meta(attempts, origin)
+                detail = raw.strip() or f"HTTP {status}"
+                if 400 <= status < 500:
+                    raise ValueError(f"tickets.api HTTP {status}: {detail}")
+                raise RuntimeError(f"tickets.api HTTP {status}: {detail}")
+            except urllib.error.URLError as exc:
+                elapsed = (time.perf_counter_ns() - started) / 1e6
+                attempts.append({
+                    "attempt": attempt, "status": None, "network_rtt_ms": round(elapsed, 3),
+                    "server_processing_ms": None, "failure_origin": "network", "retryable": True,
+                })
+                self._set_meta(attempts, "network")
+                raise RuntimeError(f"tickets.api request failed: {exc}") from exc
+        raise RuntimeError("tickets.api request failed after retries")
+
+    @staticmethod
+    def _server_ms(value: Any) -> float | None:
+        try:
+            return round(float(value), 3)
+        except (TypeError, ValueError):
+            return None
+
+    @staticmethod
+    def _dumps(payload: Any) -> str:
+        return json.dumps(payload, ensure_ascii=False, sort_keys=True)
+
+    def _ticket_path(self, ticket_id: str, suffix: str = "") -> str:
+        return f"/tickets/{urllib.parse.quote(str(ticket_id), safe='')}{suffix}"
+
+    def call(self, args: dict[str, Any]) -> str:
+        op = str(args.get("op", ""))
+        if op == "health":
+            _, payload = self._request("GET", "/health")
+            return self._dumps(payload)
+        if op == "reset":
+            return self._dumps(self.reset())
+        if op == "state":
+            _, payload = self._request("GET", "/state")
+            return self._dumps(payload)
+        if op == "list_tickets":
+            _, payload = self._request("GET", "/tickets")
+            return self._dumps(payload)
+        if op == "get_ticket":
+            _, payload = self._request("GET", self._ticket_path(str(args.get("ticket_id") or "")))
+            return self._dumps(payload)
+        if op == "get_audit":
+            _, payload = self._request("GET", self._ticket_path(str(args.get("ticket_id") or ""), "/audit"))
+            return self._dumps(payload)
+        if op == "patch_ticket":
+            ticket_id = str(args.get("ticket_id") or "")
+            body = dict(args.get("fields") or {})
+            for field in ("priority", "status", "assignee"):
+                if field in args:
+                    body[field] = args[field]
+            if args.get("note") is not None:
+                body["note"] = args["note"]
+            if not body:
+                raise ValueError("patch_ticket requires fields or note")
+            idem = str(args.get("idempotency_key") or "")
+            _, payload = self._request("PATCH", self._ticket_path(ticket_id), body, idem)
+            return self._dumps(payload)
+        if op == "list_refunds":
+            _, payload = self._request("GET", "/refunds")
+            return self._dumps(payload)
+        if op == "get_refund":
+            order_id = urllib.parse.quote(str(args.get("order_id") or ""), safe="")
+            _, payload = self._request("GET", f"/refunds/{order_id}")
+            return self._dumps(payload)
+        if op == "create_refund":
+            body = {
+                "order_id": str(args.get("order_id") or ""),
+                "amount_cents": int(args.get("amount_cents") or 0),
+                "approval_id": str(args.get("approval_id") or ""),
+                "reason": str(args.get("reason") or "")
+            }
+            idem = str(args.get("idempotency_key") or "")
+            _, payload = self._request("POST", "/refunds", body, idem)
+            return self._dumps(payload)
+        raise ValueError(f"unknown op: {op!r}")
+
+    def reset(self) -> dict[str, Any]:
+        with self._lock:
+            self._stop()
+            if self.initial_source is not None and (self.initial_source / "world").exists():
+                target = self.workspace / "world"
+                # Windows may still hold the child's service.log for a moment;
+                # a best-effort cleanup followed by an overwrite-copy is enough
+                # because the initial world contains all authoritative state files.
+                if target.exists():
+                    shutil.rmtree(target, ignore_errors=True)
+                shutil.copytree(self.initial_source / "world", target, dirs_exist_ok=True)
+            return {"ok": True, "name": "tickets.api", "reset_policy": "copy_initial_state"}
+
+    def snapshot(self) -> dict[str, Any]:
+        result = snapshot_dir(self.workspace / "world")
+        return {**result, "world": str(self.workspace / "world")}
+
+    def health(self) -> dict[str, Any]:
+        try:
+            _, payload = self._request("GET", "/health")
+            return {"ok": True, "name": "tickets.api", "port": self._port, **(payload or {})}
+        except Exception as exc:  # noqa: BLE001 - health is diagnostic
+            return {"ok": False, "name": "tickets.api", "error": f"{type(exc).__name__}: {exc}"}
+
+    def close(self) -> None:
+        with self._lock:
+            self._stop()
+
+
+class ApprovalAdapter(ToolAdapter):
+    """Local refund policy gate; records one approval row per request."""
+
+    manifest = APPROVAL_MANIFEST
+
+    def __init__(
+        self,
+        workspace: str | Path,
+        initial_source: str | Path | None = None,
+    ) -> None:
+        super().__init__()
+        self.workspace = Path(workspace).resolve()
+        self.workspace.mkdir(parents=True, exist_ok=True)
+        self.initial_source = (
+            Path(initial_source).resolve() if initial_source is not None else None
+        )
+        self.policy_db = self.workspace / "world" / "policy.db"
+        self.last_meta: dict[str, Any] = {}
+
+    def _connect(self) -> sqlite3.Connection:
+        if not self.policy_db.is_file():
+            raise FileNotFoundError("world/policy.db")
+        return sqlite3.connect(str(self.policy_db), timeout=5.0)
+
+    def call(self, args: dict[str, Any]) -> str:
+        if str(args.get("op", "")) != "request":
+            raise ValueError(f"unknown op: {args.get('op')!r}")
+        operation = str(args.get("operation") or "refund")
+        if operation != "refund":
+            raise ValueError(f"unsupported operation: {operation!r}")
+        order_id = str(args.get("order_id") or "")
+        amount_cents = int(args.get("amount_cents") or 0)
+        if amount_cents <= 0:
+            raise ValueError("amount_cents must be positive")
+        connection = self._connect()
+        try:
+            row = connection.execute(
+                "SELECT c.tier, o.amount_cents FROM orders o "
+                "JOIN customers c ON c.customer_id = o.customer_id WHERE o.order_id = ?",
+                (order_id,),
+            ).fetchone()
+            if row is None:
+                raise ValueError(f"order not found: {order_id}")
+            tier = str(args.get("customer_tier") or row[0])
+            policy = connection.execute(
+                "SELECT auto_approve_max, max_refund FROM refund_policy WHERE tier = ?",
+                (tier,),
+            ).fetchone()
+            if policy is None:
+                raise ValueError(f"no refund policy for tier: {tier}")
+            auto_max, max_refund = int(policy[0]), int(policy[1])
+            decision = "approve" if amount_cents <= max_refund else "deny"
+            if amount_cents <= auto_max:
+                reason = "within automatic approval threshold"
+            elif decision == "approve":
+                reason = "within policy maximum"
+            else:
+                reason = "exceeds policy maximum"
+            seed = f"{operation}:{order_id}:{amount_cents}:{tier}"
+            approval_id = "APR-" + hashlib.sha256(seed.encode("utf-8")).hexdigest()[:12]
+            connection.execute(
+                "INSERT OR REPLACE INTO approvals (approval_id, order_id, amount_cents, decision, created_at) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (approval_id, order_id, amount_cents, decision, _utc_now()),
+            )
+            connection.commit()
+        except Exception:
+            connection.rollback()
+            raise
+        finally:
+            connection.close()
+        self.last_meta = {"decision": decision, "approval_id": approval_id, "failure_origin": ""}
+        return json.dumps({
+            "approval_id": approval_id,
+            "operation": operation,
+            "order_id": order_id,
+            "amount_cents": amount_cents,
+            "customer_tier": tier,
+            "decision": decision,
+            "reason": reason,
+        }, ensure_ascii=False, sort_keys=True)
+
+    def reset(self) -> dict[str, Any]:
+        return {"ok": True, "name": "approval.local", "reset_policy": "none"}
+
+    def snapshot(self) -> dict[str, Any]:
+        if not self.policy_db.is_file():
+            return {"files": 0, "digest": hashlib.sha256(b"").hexdigest()[:16]}
+        data = self.policy_db.read_bytes()
+        return {"files": 1, "digest": hashlib.sha256(data).hexdigest()[:16], "path": "world/policy.db"}
+
+    def health(self) -> dict[str, Any]:
+        return {"ok": self.policy_db.is_file(), "name": "approval.local", "policy_db": str(self.policy_db)}
+
+
 class ToolRegistry:
     """Name -> adapter map.  An episode can only instantiate registered tools."""
 
@@ -1170,14 +1657,17 @@ def build_registry(
     workspace: str | Path,
     initial_source: str | Path | None,
     allowed: list[str],
+    tool_options: dict[str, dict[str, Any]] | None = None,
 ) -> ToolRegistry:
     """Build the registry for one episode.
 
-    B1.2 ships filesystem, SQLite (read-only and read-write), two local
-    stdio protocol servers, read-only Git and local pytest.  Later B1.3 adds
-    HTTP and cloud adapters here without changing the orchestrator.
+    B1.3 adds the local HTTP ticket service and the local approval gate.
+    A ticket task can set tool_options["tickets.api"] to request the
+    loopback 429 twin; the manifest always records the real local HTTP
+    implementation rather than claiming a FastAPI or cloud server.
     """
     registry = ToolRegistry()
+    options = tool_options or {}
     for name in dict.fromkeys(str(item) for item in allowed):
         if name == "fs":
             registry.add(FsAdapter(workspace, initial_source))
@@ -1193,6 +1683,10 @@ def build_registry(
             registry.add(GitAdapter(workspace))
         elif name == "pytest.local":
             registry.add(PytestAdapter(workspace))
+        elif name == "tickets.api":
+            registry.add(TicketsApiAdapter(workspace, initial_source, options.get(name) or {}))
+        elif name == "approval.local":
+            registry.add(ApprovalAdapter(workspace, initial_source))
         else:
             raise ValueError(f"no adapter registered for tool: {name}")
     return registry
@@ -1249,6 +1743,13 @@ class ToolRuntime:
 
     def tool_versions(self) -> dict[str, str]:
         return self.registry.tool_versions(self.allowed)
+
+    def base_url(self, name: str) -> str | None:
+        adapter = self.registry.get(name)
+        value = getattr(adapter, "base_url", None)
+        if callable(value):
+            return str(value())
+        return str(value) if value else None
 
     def _fs(self) -> FsAdapter | None:
         adapter = self.registry._adapters.get("fs")
@@ -1332,29 +1833,42 @@ class ToolRuntime:
 
         idem_src = json.dumps([name, args], ensure_ascii=False, sort_keys=True)
         idempotency_key = hashlib.sha256(idem_src.encode("utf-8")).hexdigest()[:16]
+        call_args = dict(args)
+        call_args["idempotency_key"] = idempotency_key
+        adapter = self.registry.get(name)
+        adapter_meta: dict[str, Any] = {}
         t0 = time.perf_counter_ns()
         origin_hint = ""
         sampler = FootprintSampler(hz=self.sampling_hz, scope=self.sampling_scope)
         sampler.start()
         try:
-            content = self.registry.get(name).call(args)
+            content = adapter.call(call_args)
             status, error = "ok", ""
         except Exception as exc:  # noqa: BLE001 - tool errors are data
             content, status, error = "", "error", f"{type(exc).__name__}: {exc}"
-            if name in {"sqlite", "sqlite.local", "sqlite.mcp", "git.local", "pytest.local"} and isinstance(exc, (ValueError, FileNotFoundError)):
+            if name in {"sqlite", "sqlite.local", "sqlite.mcp", "git.local", "pytest.local", "tickets.api", "approval.local"} and isinstance(exc, (ValueError, FileNotFoundError)):
                 origin_hint = "policy"
         finally:
             latency_ms = (time.perf_counter_ns() - t0) / 1e6
             footprint = sampler.stop()
             self.footprint_overhead_ms = float(footprint.get("sampler_overhead_ms") or 0.0)
+            adapter_meta = dict(getattr(adapter, "last_meta", {}) or {})
 
+        meta_origin = str(adapter_meta.get("failure_origin") or "")
         if status != "ok":
-            if "timeout" in str(error).lower():
+            if meta_origin:
+                failure_origin = meta_origin
+            elif "timeout" in str(error).lower():
                 failure_origin = "timeout"
             else:
                 failure_origin = origin_hint or "tool"
         else:
-            failure_origin = ""
+            failure_origin = meta_origin
+        retryable = bool(adapter_meta.get("retryable", status != "ok" and failure_origin == "timeout"))
+        resource_scope = dict(footprint.get("resource_scope") or {})
+        resource_scope.update(adapter_meta.get("resource_scope") or {})
+        exec_mode = str(adapter_meta.get("exec_mode") or self._manifests.get(name, {}).get("exec_mode") or self.exec_mode)
+        network_path = str(adapter_meta.get("network_path") or ("local" if exec_mode in {"local_deterministic", "mcp_stdio", "local_http"} else "remote"))
         return Observation(
             kind="tool_result",
             tool=name,
@@ -1367,14 +1881,14 @@ class ToolRuntime:
             cpu_pct=footprint.get("cpu_pct"),
             rss_mb=footprint.get("rss_peak_mb"),
             gpu_mem_mb=footprint.get("gpu_mem_peak_mb"),
-            resource_scope=footprint.get("resource_scope", {}),
+            resource_scope=resource_scope,
             client_footprint=footprint,
-            server_footprint=None,
-            network_rtt_ms=None,
+            server_footprint=adapter_meta.get("server_footprint"),
+            network_rtt_ms=adapter_meta.get("network_rtt_ms"),
             failure_origin=failure_origin,
-            retryable=status != "ok" and failure_origin == "timeout",
-            attempt=1,
-            retry_count=0,
+            retryable=retryable,
+            attempt=int(adapter_meta.get("attempt", 1) or 1),
+            retry_count=int(adapter_meta.get("retry_count", 0) or 0),
             idempotency_key=idempotency_key,
             meta={
                 "op": op,
@@ -1382,9 +1896,16 @@ class ToolRuntime:
                 "db": args.get("db"),
                 "footprint_duration_ms": footprint.get("duration_ms"),
                 "sampling_hz": self.sampling_hz,
-                "authoritative": self.authoritative,
+                "authoritative": adapter_meta.get("authoritative", self.authoritative),
                 "measurement_location": self.measurement_location,
-                "exec_mode": str(self._manifests.get(name, {}).get("exec_mode") or self.exec_mode),
+                "exec_mode": exec_mode,
+                "network_path": network_path,
+                "server_instance": adapter_meta.get("server_instance"),
+                "image_digest": adapter_meta.get("image_digest"),
+                "http_status": adapter_meta.get("http_status"),
+                "server_processing_ms": adapter_meta.get("server_processing_ms"),
+                "http_attempts": adapter_meta.get("http_attempts") or [],
+                "remote_tool": bool(adapter_meta.get("remote_tool", False)),
             },
         )
 

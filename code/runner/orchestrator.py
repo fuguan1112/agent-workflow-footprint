@@ -201,7 +201,15 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
     pricing_known = bool(pricing) and (input_price > 0 or output_price > 0)
     budget_enforced = not (max_usd > 0 and not pricing_known)
 
-    registry = build_registry(workspace, initial_source, requested)
+    tool_options: dict[str, dict[str, Any]] = {}
+    for source in (task.get("tool_options"), episode.get("tool_options")):
+        if isinstance(source, dict):
+            tool_options.update({
+                str(name): dict(value)
+                for name, value in source.items()
+                if isinstance(value, dict)
+            })
+    registry = build_registry(workspace, initial_source, requested, tool_options)
     tool_versions = registry.tool_versions()
 
     sampling = episode.get("sampling") or {}
@@ -491,9 +499,13 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
                     "server_footprint": obs.server_footprint,
                     "authoritative": bool(obs.meta.get("authoritative", bool(obs.client_footprint))),
                     "network_rtt_ms": obs.network_rtt_ms,
-                    "network_path": "local" if obs.meta.get("exec_mode") in {"local_deterministic", "mcp_stdio"} else "remote",
-                    "server_instance": None,
-                    "image_digest": None,
+                    "network_path": str(obs.meta.get("network_path") or ("local" if obs.meta.get("exec_mode") in {"local_deterministic", "mcp_stdio", "local_http"} else "remote")),
+                    "server_instance": obs.meta.get("server_instance"),
+                    "image_digest": obs.meta.get("image_digest"),
+                    "http_status": obs.meta.get("http_status"),
+                    "server_processing_ms": obs.meta.get("server_processing_ms"),
+                    "http_attempts": obs.meta.get("http_attempts") or [],
+                    "remote_tool": bool(obs.meta.get("remote_tool", False)),
                     "exec_mode": str(obs.meta.get("exec_mode") or "local_deterministic"),
                     "measurement_location": measurement_location,
                     "failure_origin": obs.failure_origin,
@@ -506,6 +518,23 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
                     "content_len": len(obs.content),
                     "content_preview": obs.content[:500],
                 })
+                for item in obs.meta.get("http_attempts") or []:
+                    trace.write({
+                        "type": "http_attempt",
+                        "step_id": step,
+                        "node_id": f"h{step}-{item.get('attempt')}",
+                        "parent_id": f"n{step}",
+                        "tool": action.tool,
+                        "http_status": item.get("status"),
+                        "attempt": item.get("attempt"),
+                        "retry_count": max(0, int(item.get("attempt") or 1) - 1),
+                        "network_rtt_ms": item.get("network_rtt_ms"),
+                        "server_processing_ms": item.get("server_processing_ms"),
+                        "failure_origin": item.get("failure_origin"),
+                        "retryable": item.get("retryable"),
+                        "idempotency_key": obs.idempotency_key,
+                        "status": "ok" if item.get("status") == 200 else "error",
+                    })
                 last_node = f"n{step}"
                 if obs.status != "ok":
                     # A failed tool is an observation, not a dead episode: the
@@ -551,7 +580,10 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
         }
     else:
         try:
-            evaluation = Evaluator(task.get("success_check", []), workspace).run()
+            evaluation = Evaluator(
+                task.get("success_check", []), workspace,
+                trace_path=trace.path, base_url_resolver=tools.base_url if tools is not None else None,
+            ).run()
         except Exception as exc:  # noqa: BLE001 - keep the trace even if the checker breaks
             error = {"error_class": type(exc).__name__, "error_message": str(exc)}
             status = "error"
@@ -579,6 +611,12 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
     )
     alignment = compute_alignment(plan, trace_events)
     outcome = classify_outcome(str(evaluation.get("status") or "error"), plan_present, alignment)
+    tool_call_events = [event for event in trace_events if event.get("type") == "tool_call"]
+    remote_events = [event for event in tool_call_events if event.get("remote_tool")]
+    network_paths = sorted({
+        str(event.get("network_path")) for event in tool_call_events
+        if event.get("network_path")
+    })
     evaluation.update({
         "task_id": task["task_id"],
         "episode_id": episode_id,
@@ -589,6 +627,11 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
         **outcome,
         "footprint_summary": footprint_summary(trace_events),
         "failure_summary": failure_summary(trace_events),
+        "remote_tool_calls": len(remote_events),
+        "remote_server_footprint_null": sum(
+            1 for event in remote_events if event.get("server_footprint") is None
+        ),
+        "network_paths": network_paths,
         "cost": {
             "plan_usd": round(float(plan_cost), 9) if pricing_known else None,
             "exec_usd": exec_cost,
@@ -646,6 +689,11 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
         "workspace_start": start_snapshot,
         "workspace_end": end_snapshot,
         "network_rtt_ms": None,
+        "remote_tool_calls": len(remote_events),
+        "remote_server_footprint_null": sum(
+            1 for event in remote_events if event.get("server_footprint") is None
+        ),
+        "network_paths": network_paths,
         "sampling": sampling,
         "sampling_overhead_ms": (
             round(float(getattr(tools, "footprint_overhead_ms", 0.0) or 0.0), 3)

@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "tickets": {
+    "T-2001": {
+      "ticket_id": "T-2001",
+      "priority": "high",
+      "status": "open",
+      "assignee": "",
+      "notes": []
+    }
+  },
+  "refunds": [],
+  "audit": [],
+  "idempotency": {}
+}

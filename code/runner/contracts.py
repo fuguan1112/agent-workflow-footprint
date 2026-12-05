@@ -18,6 +18,7 @@ SUCCESS_CHECK_TYPES = {
     "contains",
     "sql_assert",
     "http_state",
+    "trace_assert",
     "pytest",
     "python",
 }
@@ -28,7 +29,8 @@ SUCCESS_CHECK_REQUIRED: dict[str, tuple[str, ...]] = {
     "file_exists": ("path",),
     "contains": ("path", "value"),
     "sql_assert": ("db", "sql", "expected"),
-    "http_state": ("base_url", "path", "expected"),
+    "http_state": ("base_url", "path"),
+    "trace_assert": ("event",),
     "pytest": ("path",),
     "python": ("module",),
 }
@@ -87,6 +89,25 @@ def _check_success_check(checks: Any, where: str) -> None:
         for field in ("path", "db", "base_url", "module"):
             if field in check:
                 _need(_non_empty_str(check[field]), f"{prefix}.{field} must be a non-empty string")
+        if kind == "http_state":
+            _need(
+                any(key in check for key in ("expected", "expected_subset", "expected_status")),
+                f"{prefix} needs expected, expected_subset or expected_status",
+            )
+            if "expected_subset" in check:
+                _need(isinstance(check["expected_subset"], dict), f"{prefix}.expected_subset must be an object")
+            if "headers" in check:
+                _need(isinstance(check["headers"], dict), f"{prefix}.headers must be an object")
+        if kind == "trace_assert":
+            _need(_non_empty_str(check.get("event")), f"{prefix}.event must be a non-empty string")
+            if "where" in check:
+                _need(isinstance(check["where"], dict), f"{prefix}.where must be an object")
+            for key in ("min_count", "max_count"):
+                if key in check:
+                    _need(
+                        isinstance(check[key], int) and not isinstance(check[key], bool) and check[key] >= 0,
+                        f"{prefix}.{key} must be a non-negative integer",
+                    )
 
 
 def validate_task(task: Any, *, source: str | Path | None = None) -> dict[str, Any]:
@@ -125,6 +146,14 @@ def validate_task(task: Any, *, source: str | Path | None = None) -> dict[str, A
                 _non_empty_str(initial_state["source"]),
                 f"{where}.initial_state.source must be a non-empty string",
             )
+
+    tool_options = task.get("tool_options")
+    if tool_options is not None:
+        _need(isinstance(tool_options, dict), f"{where}.tool_options must be an object")
+        _need(
+            all(isinstance(value, dict) for value in tool_options.values()),
+            f"{where}.tool_options values must be objects",
+        )
 
     planner = task.get("planner")
     if planner is not None:
@@ -202,6 +231,14 @@ def validate_episode(episode: Any, *, source: str | Path | None = None) -> dict[
                     isinstance(value, (int, float)) and not isinstance(value, bool) and value >= 0,
                     f"{where}.pricing.{key} must be a non-negative number",
                 )
+
+    tool_options = episode.get("tool_options")
+    if tool_options is not None:
+        _need(isinstance(tool_options, dict), f"{where}.tool_options must be an object")
+        _need(
+            all(isinstance(value, dict) for value in tool_options.values()),
+            f"{where}.tool_options values must be objects",
+        )
 
     sampling = episode.get("sampling")
     if sampling is not None:

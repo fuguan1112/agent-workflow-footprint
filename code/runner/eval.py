@@ -11,15 +11,24 @@ import sqlite3
 import subprocess
 import sys
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 
 class Evaluator:
-    def __init__(self, checks: list[dict[str, Any]], workspace: Path):
+    def __init__(
+        self,
+        checks: list[dict[str, Any]],
+        workspace: Path,
+        trace_path: Path | None = None,
+        base_url_resolver: Callable[[str], str | None] | None = None,
+    ):
         self.checks = checks or []
         self.workspace = Path(workspace).resolve()
+        self.trace_path = Path(trace_path) if trace_path is not None else None
+        self.base_url_resolver = base_url_resolver
 
     def run(self) -> dict[str, Any]:
         t0 = time.perf_counter()
@@ -63,8 +72,13 @@ class Evaluator:
 
     def _one(self, check: dict[str, Any]) -> dict[str, Any]:
         kind = check.get("type")
-        rel = str(check.get("path") or check.get("db") or "")
-        name = str(check.get("name") or rel or kind)
+        if kind == "sql_assert":
+            rel = str(check.get("db") or "")
+        elif kind == "http_state":
+            rel = ""
+        else:
+            rel = str(check.get("path") or "")
+        name = str(check.get("name") or check.get("path") or rel or kind)
         target = self._target(rel) if rel else self.workspace
 
         if kind == "file_exists":
@@ -93,6 +107,9 @@ class Evaluator:
 
         if kind == "http_state":
             return self._http_state(check, name)
+
+        if kind == "trace_assert":
+            return self._trace_assert(check, name)
 
         if kind == "pytest":
             return self._run_command(
@@ -132,30 +149,87 @@ class Evaluator:
         ok = got == expected
         return {"name": name, "passed": ok, "detail": f"got={got!r}"}
 
+    @staticmethod
+    def _subset(expected: Any, got: Any) -> bool:
+        if isinstance(expected, dict):
+            return isinstance(got, dict) and all(
+                key in got and Evaluator._subset(value, got[key])
+                for key, value in expected.items()
+            )
+        if isinstance(expected, list):
+            return (
+                isinstance(got, list)
+                and len(expected) == len(got)
+                and all(Evaluator._subset(a, b) for a, b in zip(expected, got))
+            )
+        return expected == got
+
+    def _resolve_base_url(self, raw: str) -> str:
+        if raw.startswith("tool:"):
+            name = raw.split(":", 1)[1]
+            resolved = self.base_url_resolver(name) if self.base_url_resolver else None
+            if not resolved:
+                raise ValueError(f"no base_url available for tool {name!r}")
+            return str(resolved).rstrip("/")
+        return raw.rstrip("/")
+
     def _http_state(self, check: dict[str, Any], name: str) -> dict[str, Any]:
-        base = str(check.get("base_url") or "http://127.0.0.1:8000").rstrip("/")
+        base = self._resolve_base_url(str(check.get("base_url") or "http://127.0.0.1:8000"))
         path = str(check.get("path") or "/")
         url = base + "/" + path.lstrip("/")
         timeout = float(check.get("timeout_s", 10))
         method = str(check.get("method") or "GET").upper()
         body = None
         headers = {"Accept": "application/json"}
+        for key, value in (check.get("headers") or {}).items():
+            headers[str(key)] = str(value)
         if check.get("json") is not None:
             body = json.dumps(check["json"]).encode("utf-8")
             headers["Content-Type"] = "application/json"
         request = urllib.request.Request(url, data=body, headers=headers, method=method)
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            status = int(response.status)
-            raw = response.read().decode("utf-8")
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                status = int(response.status)
+                raw = response.read().decode("utf-8")
+        except urllib.error.HTTPError as exc:
+            status = int(exc.code)
+            raw = exc.read().decode("utf-8", "replace")
         if check.get("expected_status") is not None:
             ok = status == int(check["expected_status"])
             return {"name": name, "passed": ok, "detail": f"status={status}"}
         got = json.loads(raw) if raw.strip() else None
+        if check.get("expected_subset") is not None:
+            ok = self._subset(check["expected_subset"], got)
+            return {"name": name, "passed": ok, "detail": "subset" if ok else f"got={got!r}"}
         expected = check.get("expected")
         if expected is None:
             return {"name": name, "passed": True, "detail": f"status={status}"}
         ok = got == expected
         return {"name": name, "passed": ok, "detail": "match" if ok else f"got={got!r}"}
+
+    def _trace_assert(self, check: dict[str, Any], name: str) -> dict[str, Any]:
+        if self.trace_path is None or not self.trace_path.is_file():
+            raise ValueError("trace_assert requires a trace file")
+        event_type = str(check.get("event") or "")
+        where = check.get("where") or {}
+        min_count = int(check.get("min_count", 1) or 0)
+        max_count = check.get("max_count")
+        matched = 0
+        for line in self.trace_path.read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            try:
+                event = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if event.get("type") != event_type:
+                continue
+            if all(event.get(key) == value for key, value in where.items()):
+                matched += 1
+        ok = matched >= min_count
+        if max_count is not None:
+            ok = ok and matched <= int(max_count)
+        return {"name": name, "passed": ok, "detail": f"matched={matched}"}
 
     def _run_command(
         self, command: list[str], check: dict[str, Any], name: str,

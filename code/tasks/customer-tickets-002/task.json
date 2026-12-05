@@ -1,0 +1,112 @@
+{
+  "version": "0.2",
+  "task_id": "customer-tickets-002",
+  "family": "customer_tickets",
+  "source": "synthetic",
+  "license": "CC-BY-4.0",
+  "state_scope": "episode_local",
+  "min_resource_tier": "T1",
+  "plan_track": true,
+  "prompt": "你在本地工单服务中处理订单 O-2001 的退款，金额为 30000 分。先读取订单对应的客户等级和退款政策；该客户等级为 gold，退款政策包含 auto_approve_max 与 max_refund。因为金额超过自动审批阈值，必须调用 approval.local 请求审批；只有返回 decision=approve 才能继续。通过后用 tickets.api 发起退款（金额 30000 分），并把工单 T-2001 更新为 status=refunded，追加一条非空 note。最后重新读取退款记录、工单和数据库，确认审批有 1 条 approve 记录、客户余额增加、订单状态为 refunded，且审计记录存在。不要直接改 world/policy.db 或 world/tickets/state.json。",
+  "tools": [
+    "tickets.api",
+    "sqlite.local",
+    "approval.local"
+  ],
+  "success_check": [
+    {
+      "type": "http_state",
+      "name": "refund_created",
+      "base_url": "tool:tickets.api",
+      "path": "/refunds/O-2001",
+      "expected_subset": {
+        "order_id": "O-2001",
+        "amount_cents": 30000,
+        "status": "refunded"
+      }
+    },
+    {
+      "type": "http_state",
+      "name": "ticket_refunded",
+      "base_url": "tool:tickets.api",
+      "path": "/tickets/T-2001",
+      "expected_subset": {
+        "ticket_id": "T-2001",
+        "status": "refunded",
+        "notes_count": 1
+      }
+    },
+    {
+      "type": "sql_assert",
+      "name": "approval_recorded",
+      "db": "world/policy.db",
+      "sql": "SELECT COUNT(*) FROM approvals WHERE order_id='O-2001' AND amount_cents=30000 AND decision='approve'",
+      "expected": [
+        [
+          1
+        ]
+      ]
+    },
+    {
+      "type": "sql_assert",
+      "name": "customer_balance_updated",
+      "db": "world/policy.db",
+      "sql": "SELECT balance_cents FROM customers WHERE customer_id='C-1'",
+      "expected": [
+        [
+          130000
+        ]
+      ]
+    },
+    {
+      "type": "sql_assert",
+      "name": "refund_audit_written",
+      "db": "world/policy.db",
+      "sql": "SELECT COUNT(*) FROM audit_log WHERE entity_id='O-2001' AND action='refund.created'",
+      "expected": [
+        [
+          1
+        ]
+      ]
+    },
+    {
+      "type": "sql_assert",
+      "name": "ticket_audit_written",
+      "db": "world/policy.db",
+      "sql": "SELECT COUNT(*) > 0 FROM audit_log WHERE entity_id='T-2001' AND action='ticket.patch'",
+      "expected": [
+        [
+          1
+        ]
+      ]
+    },
+    {
+      "type": "trace_assert",
+      "name": "approval_tool_called",
+      "event": "tool_call",
+      "where": {
+        "tool": "approval.local"
+      },
+      "min_count": 1
+    }
+  ],
+  "budget": {
+    "max_steps": 25,
+    "max_tool_calls": 35,
+    "max_tokens": 60000,
+    "max_usd": 0.06
+  },
+  "initial_state": {
+    "source": "tasks/customer-tickets-002/initial"
+  },
+  "planner": {
+    "enabled": true,
+    "provider": "deepseek",
+    "model": "deepseek-v4-pro",
+    "base_url": "https://api.deepseek.com",
+    "api_key_env": "DEEPSEEK_API_KEY",
+    "temperature": 0.2,
+    "max_tokens": 16000,
+    "timeout_s": 120
+  }
+}
