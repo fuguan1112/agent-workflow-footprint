@@ -1,6 +1,16 @@
 # 智能体工作流与节点足迹数据集
 
-本仓库包含两类内容：
+状态：2026-12-06。B1 阶段（三个任务族、九道题）已完成并按任务族单次验收，九题全部 `eval=pass`、`score=1`；全量 103 条测试通过；真远端工单端点（`remote_base_url`）已支持，AutoDL 云主机上的工单服务可通过 SSH 隧道访问（客服工单 004 的云上评测尚未跑）。
+
+## 快速开始
+
+```powershell
+cd code
+.\.venv\Scripts\python.exe -m unittest discover -s tests -v        # 全量测试，103 条
+.\.venv\Scripts\python.exe scripts\acceptance.py data-reconciliation  # 单族验收，另有 code-repair、customer-tickets
+```
+
+运行环境、单题命令与云服务器操作见 [B1 验收](B1验收/README.md) 与 [运行手册](B1验收/运行手册.md)。
 
 ## 文档
 
