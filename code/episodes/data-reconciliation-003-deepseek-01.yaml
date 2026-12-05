@@ -21,7 +21,7 @@
   "limits": {
     "max_steps": 20,
     "max_tool_calls": 18,
-    "max_tokens": 40000,
+    "max_tokens": 100000,
     "max_usd": 0.06
   },
   "pricing": {

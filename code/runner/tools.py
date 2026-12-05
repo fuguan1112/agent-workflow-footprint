@@ -27,6 +27,7 @@ from typing import Any, Callable, Iterable
 
 from .episode import Observation
 from .observe import FootprintSampler, ResourceSampler
+from .service_registry import ServiceRegistry, terminate_process_tree, wait_port_released
 
 def _utc_now() -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
@@ -841,6 +842,7 @@ class McpToolAdapter(ToolAdapter):
         workspace: str | Path,
         initial_source: str | Path | None = None,
         manifest: dict[str, Any] | None = None,
+        service_registry: ServiceRegistry | None = None,
     ) -> None:
         super().__init__(manifest or type(self).manifest)
         self.workspace = Path(workspace).resolve()
@@ -848,6 +850,8 @@ class McpToolAdapter(ToolAdapter):
         self.initial_source = (
             Path(initial_source).resolve() if initial_source is not None else None
         )
+        self.service_registry = service_registry
+        self._service_registered = False
         self._process: subprocess.Popen[str] | None = None
         self._request_id = 0
         self._closed = False
@@ -879,6 +883,15 @@ class McpToolAdapter(ToolAdapter):
                 text=True,
                 bufsize=1,
             )
+            if self.service_registry is not None:
+                self.service_registry.register(
+                    self.name,
+                    self._process.pid,
+                    port=None,
+                    kind="stdio_mcp",
+                    command=command,
+                )
+                self._service_registered = True
             self._request(
                 "initialize",
                 {
@@ -968,24 +981,28 @@ class McpToolAdapter(ToolAdapter):
         self._closed = True
         process = self._process
         self._process = None
-        if process is None:
-            return
-        try:
-            if process.poll() is None:
-                process.terminate()
-                try:
-                    process.wait(timeout=2)
-                except subprocess.TimeoutExpired:
-                    process.kill()
-                    process.wait(timeout=2)
-        except Exception:
-            pass
-        for stream in (process.stdin, process.stdout):
+        stop_result: dict[str, Any] | None = None
+        if process is not None:
+            stop_result = terminate_process_tree(process.pid, timeout=5.0)
             try:
-                if stream is not None:
-                    stream.close()
+                process.wait(timeout=1)
             except Exception:
                 pass
+            for stream in (process.stdin, process.stdout):
+                try:
+                    if stream is not None:
+                        stream.close()
+                except Exception:
+                    pass
+        if self._service_registered and self.service_registry is not None:
+            self.service_registry.unregister(
+                self.name,
+                status="stopped",
+                port_released=True,
+                port_release_failed=False,
+                stop_result=stop_result,
+            )
+            self._service_registered = False
 
     def __del__(self) -> None:
         try:
@@ -1203,8 +1220,12 @@ class TicketsApiAdapter(ToolAdapter):
         workspace: str | Path,
         initial_source: str | Path | None = None,
         options: dict[str, Any] | None = None,
+        service_registry: ServiceRegistry | None = None,
     ) -> None:
         super().__init__()
+        self.service_registry = service_registry
+        self._service_registered = False
+        self.last_stop: dict[str, Any] = {}
         self.workspace = Path(workspace).resolve()
         self.workspace.mkdir(parents=True, exist_ok=True)
         self.initial_source = (
@@ -1242,6 +1263,9 @@ class TicketsApiAdapter(ToolAdapter):
         with self._lock:
             if self._process is not None and self._process.poll() is None and self._port:
                 return
+            if self._service_registered:
+                # The previous child died without close(); reclaim its port now.
+                self._stop()
             world_dir = self.workspace / "world"
             world_dir.mkdir(parents=True, exist_ok=True)
             self._log_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1273,6 +1297,20 @@ class TicketsApiAdapter(ToolAdapter):
                 self._log_handle = None
             self._port = port
             self.server_instance = f"tickets-api-{port}"
+            if self.service_registry is not None and self._process is not None:
+                self.service_registry.register(
+                    "tickets.api",
+                    self._process.pid,
+                    port=port,
+                    kind="http",
+                    command=command,
+                    extra={
+                        "server_instance": self.server_instance,
+                        "image_digest": self.image_digest,
+                        "remote_tool": self.remote_tool,
+                    },
+                )
+                self._service_registered = True
             deadline = time.time() + 20.0
             while time.time() < deadline:
                 if self._process.poll() is not None:
@@ -1298,24 +1336,40 @@ class TicketsApiAdapter(ToolAdapter):
 
     def _stop(self) -> None:
         process = self._process
+        port = self._port
         self._process = None
+        self._port = None
+        stop_result: dict[str, Any] | None = None
         if process is not None:
+            stop_result = terminate_process_tree(process.pid, timeout=5.0)
             try:
-                process.terminate()
-                process.wait(timeout=3)
+                process.wait(timeout=1)
             except Exception:
-                try:
-                    process.kill()
-                    process.wait(timeout=3)
-                except Exception:
-                    pass
+                pass
         if self._log_handle is not None:
             try:
                 self._log_handle.close()
             except Exception:
                 pass
             self._log_handle = None
-        self._port = None
+        released = wait_port_released(port, timeout=5.0)
+        self.last_stop = {
+            "pid": process.pid if process is not None else None,
+            "port": port,
+            "port_released": released,
+            "port_release_failed": bool(port and not released),
+            "stop_result": stop_result,
+        }
+        if self._service_registered and self.service_registry is not None:
+            self.service_registry.unregister(
+                "tickets.api",
+                status="stopped" if released else "stopped_port_busy",
+                port_released=released,
+                port_release_failed=bool(port and not released),
+                stop_result=stop_result,
+            )
+            self._service_registered = False
+        self.server_instance = ""
 
     def _set_meta(self, attempts: list[dict[str, Any]], failure_origin: str) -> None:
         last = attempts[-1] if attempts else {}
@@ -1658,6 +1712,7 @@ def build_registry(
     initial_source: str | Path | None,
     allowed: list[str],
     tool_options: dict[str, dict[str, Any]] | None = None,
+    service_registry: ServiceRegistry | None = None,
 ) -> ToolRegistry:
     """Build the registry for one episode.
 
@@ -1676,15 +1731,24 @@ def build_registry(
         elif name == "sqlite.local":
             registry.add(WritableSqliteAdapter(workspace, initial_source))
         elif name == "filesystem.mcp":
-            registry.add(FilesystemMcpAdapter(workspace, initial_source))
+            registry.add(FilesystemMcpAdapter(
+                workspace, initial_source, service_registry=service_registry,
+            ))
         elif name == "sqlite.mcp":
-            registry.add(SqliteMcpAdapter(workspace, initial_source))
+            registry.add(SqliteMcpAdapter(
+                workspace, initial_source, service_registry=service_registry,
+            ))
         elif name == "git.local":
             registry.add(GitAdapter(workspace))
         elif name == "pytest.local":
             registry.add(PytestAdapter(workspace))
         elif name == "tickets.api":
-            registry.add(TicketsApiAdapter(workspace, initial_source, options.get(name) or {}))
+            registry.add(TicketsApiAdapter(
+                workspace,
+                initial_source,
+                options.get(name) or {},
+                service_registry=service_registry,
+            ))
         elif name == "approval.local":
             registry.add(ApprovalAdapter(workspace, initial_source))
         else:

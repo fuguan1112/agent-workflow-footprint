@@ -18,6 +18,7 @@ from .episode import Action, Observation
 from .eval import Evaluator
 from .observe import TraceWriter, env_hash
 from .planner import Planner
+from .service_registry import ServiceRegistry, preflight_services
 from .tools import ToolRuntime, build_registry, extract_initial_archive, snapshot_dir
 
 DEFAULT_LIMITS: dict[str, Any] = {
@@ -158,11 +159,15 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
     run_dir = (runs_root / episode_id).resolve()
     if run_dir.parent != runs_root:
         raise ValueError("episode_id escapes the runs directory")
+    preflight: dict[str, Any] = {}
     if run_dir.exists():
         if not force:
             raise FileExistsError(f"{run_dir} exists; pass --force to rerun")
+        # Reclaim processes from the previous run before deleting its state.
+        preflight = preflight_services(run_dir)
         shutil.rmtree(run_dir)
     run_dir.mkdir(parents=True)
+    services = ServiceRegistry(run_dir / "service_registry.json", run_id=episode_id)
 
     workspace = run_dir / "workspace"
     initial_source = _abs(task["initial_state"]["source"])
@@ -209,7 +214,9 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
                 for name, value in source.items()
                 if isinstance(value, dict)
             })
-    registry = build_registry(workspace, initial_source, requested, tool_options)
+    registry = build_registry(
+        workspace, initial_source, requested, tool_options, service_registry=services,
+    )
     tool_versions = registry.tool_versions()
 
     sampling = episode.get("sampling") or {}
@@ -313,6 +320,16 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
         "permissions": permissions,
         "llm_calls": 0,
     })
+    if preflight:
+        trace.write({
+            "type": "service_preflight",
+            "checked": preflight.get("checked", 0),
+            "alive": preflight.get("alive", []),
+            "killed": preflight.get("killed", []),
+            "port_release_failed": preflight.get("port_release_failed", []),
+            "warnings": preflight.get("warnings", []),
+            "status": "warning" if preflight.get("port_release_failed") else "ok",
+        })
     if max_usd > 0 and not pricing_known:
         trace.write({
             "type": "budget_unenforced", "step_id": 0, "node_id": "budget",
@@ -644,6 +661,17 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
 
     seed_sent = bool(getattr(agent, "seed_sent", False)) if agent is not None else False
     end_snapshot = tools.snapshot() if tools is not None else snapshot_dir(workspace)
+    registry.close()
+    service_shutdown = {
+        "services": services.snapshot(),
+        "port_release_failed": services.port_release_failures(),
+    }
+    trace.write({
+        "type": "service_shutdown",
+        "services": service_shutdown["services"],
+        "port_release_failed": service_shutdown["port_release_failed"],
+        "status": "warning" if service_shutdown["port_release_failed"] else "ok",
+    })
     meta = {
         "episode_id": episode_id,
         "task_id": task["task_id"],
@@ -720,6 +748,9 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
             "contains_personal_data": False,
             "contains_secrets": False,
         },
+        "service_preflight": preflight,
+        "services": service_shutdown["services"],
+        "port_release_failed": service_shutdown["port_release_failed"],
         "git_commit": os.environ.get("RUNNER_GIT_COMMIT"),
         "status": status,
         "error": error,
@@ -735,8 +766,6 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
         "tokens": tokens,
         "cost_usd": round(cost_usd, 6) if pricing_known else None,
     })
-
-    registry.close()
 
     return {
         "run_dir": str(run_dir),
