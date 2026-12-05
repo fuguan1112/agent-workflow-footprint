@@ -11,14 +11,14 @@ from pathlib import Path
 from typing import Any
 
 from .agent import make_agent
-from .alignment import compute_alignment, failure_summary, footprint_summary
+from .alignment import classify_outcome, compute_alignment, failure_summary, footprint_summary
 from .config import ROOT, load_config, load_json
 from .contracts import validate_episode, validate_task
 from .episode import Action, Observation
 from .eval import Evaluator
 from .observe import TraceWriter, env_hash
 from .planner import Planner
-from .tools import ToolRuntime, build_registry, snapshot_dir
+from .tools import ToolRuntime, build_registry, extract_initial_archive, snapshot_dir
 
 DEFAULT_LIMITS: dict[str, Any] = {
     "max_steps": 8,
@@ -40,6 +40,7 @@ def _copy_initial(source: Path, target: Path) -> None:
             dest = target / rel
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(path, dest)
+    extract_initial_archive(target)
 
 
 def _abs(value: str | Path) -> Path:
@@ -490,7 +491,7 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
                     "server_footprint": obs.server_footprint,
                     "authoritative": bool(obs.meta.get("authoritative", bool(obs.client_footprint))),
                     "network_rtt_ms": obs.network_rtt_ms,
-                    "network_path": "local" if obs.meta.get("exec_mode") == "local_deterministic" else "remote",
+                    "network_path": "local" if obs.meta.get("exec_mode") in {"local_deterministic", "mcp_stdio"} else "remote",
                     "server_instance": None,
                     "image_digest": None,
                     "exec_mode": str(obs.meta.get("exec_mode") or "local_deterministic"),
@@ -576,13 +577,16 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
         round(max(cost_usd - float(plan_cost or 0.0), 0.0), 9)
         if pricing_known else None
     )
+    alignment = compute_alignment(plan, trace_events)
+    outcome = classify_outcome(str(evaluation.get("status") or "error"), plan_present, alignment)
     evaluation.update({
         "task_id": task["task_id"],
         "episode_id": episode_id,
         "plan_present": plan_present,
         "plan_source": plan_source,
         "status_detail": status,
-        "plan_alignment": compute_alignment(plan, trace_events),
+        "plan_alignment": alignment,
+        **outcome,
         "footprint_summary": footprint_summary(trace_events),
         "failure_summary": failure_summary(trace_events),
         "cost": {
@@ -683,6 +687,8 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
         "tokens": tokens,
         "cost_usd": round(cost_usd, 6) if pricing_known else None,
     })
+
+    registry.close()
 
     return {
         "run_dir": str(run_dir),

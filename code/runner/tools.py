@@ -7,11 +7,16 @@ counts and resource sampling); adapters only execute one tool's operation.
 
 from __future__ import annotations
 
+import atexit
 import hashlib
 import json
+import os
 import shutil
 import sqlite3
+import subprocess
+import sys
 import time
+import zipfile
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
@@ -38,7 +43,7 @@ FS_MANIFEST: dict[str, Any] = {
     "source": "local_python",
     "license": "MIT",
     "reset_policy": "copy_initial_state",
-    "exec_mode": "local",
+    "exec_mode": "local_deterministic",
 }
 
 SQLITE_MANIFEST: dict[str, Any] = {
@@ -72,7 +77,130 @@ SQLITE_MANIFEST: dict[str, Any] = {
     "exec_mode": "local_deterministic",
 }
 
-TOOL_MANIFESTS: dict[str, dict[str, Any]] = {"fs": FS_MANIFEST, "sqlite": SQLITE_MANIFEST}
+SQLITE_WRITE_MANIFEST: dict[str, Any] = {
+    "name": "sqlite.local",
+    "version": "0.2.0",
+    "description": "Read-write SQLite tool over one workspace database. op=query/execute/executemany/tables/schema; db is relative to the episode workspace.",
+    "input_schema": {
+        "type": "object",
+        "properties": {
+            "op": {"type": "string", "enum": ["query", "execute", "executemany", "tables", "schema"]},
+            "db": {"type": "string"},
+            "sql": {"type": "string"},
+            "params": {"type": "array"},
+            "table": {"type": "string"},
+            "limit": {"type": "integer"},
+        },
+        "required": ["op", "db"],
+    },
+    "side_effect": "read_write",
+    "allowed_operations": ["query", "execute", "executemany", "tables", "schema"],
+    "required_by_op": {
+        "query": ["db", "sql"],
+        "execute": ["db", "sql"],
+        "executemany": ["db", "sql", "params"],
+        "tables": ["db"],
+        "schema": ["db", "table"],
+    },
+    "resource_class": "R1",
+    "state_scope": "episode_local",
+    "source": "local_sqlite",
+    "license": "Public Domain",
+    "reset_policy": "copy_initial_state",
+    "exec_mode": "local_deterministic",
+}
+
+FILESYSTEM_MCP_MANIFEST: dict[str, Any] = {
+    "name": "filesystem.mcp",
+    "version": "0.1.0",
+    "description": "Filesystem tool exposed by a local stdio protocol server; same operations as fs.",
+    "input_schema": FS_MANIFEST["input_schema"],
+    "side_effect": "read_write",
+    "allowed_operations": ["list", "read", "write"],
+    "resource_class": "R0",
+    "state_scope": "episode_local",
+    "source": "local_stdio_mcp_subset",
+    "license": "MIT",
+    "reset_policy": "copy_initial_state",
+    "exec_mode": "mcp_stdio",
+    "protocol": "mcp_stdio_jsonrpc_subset_2024-11-05",
+}
+
+SQLITE_MCP_MANIFEST: dict[str, Any] = {
+    "name": "sqlite.mcp",
+    "version": "0.2.0",
+    "description": "Read-write SQLite tool exposed by a local stdio protocol server; same operations as sqlite.local.",
+    "input_schema": SQLITE_WRITE_MANIFEST["input_schema"],
+    "side_effect": "read_write",
+    "allowed_operations": ["query", "execute", "executemany", "tables", "schema"],
+    "required_by_op": dict(SQLITE_WRITE_MANIFEST["required_by_op"]),
+    "resource_class": "R1",
+    "state_scope": "episode_local",
+    "source": "local_stdio_mcp_subset",
+    "license": "Public Domain",
+    "reset_policy": "copy_initial_state",
+    "exec_mode": "mcp_stdio",
+    "protocol": "mcp_stdio_jsonrpc_subset_2024-11-05",
+}
+
+GIT_MANIFEST: dict[str, Any] = {
+    "name": "git.local",
+    "version": "0.1.0",
+    "description": "Read-only local Git tool. op=status/diff/log; the repository is the episode workspace.",
+    "input_schema": {
+        "type": "object",
+        "properties": {
+            "op": {"type": "string", "enum": ["status", "diff", "log"]},
+            "path": {"type": "string"},
+            "ref": {"type": "string"},
+            "max_lines": {"type": "integer"},
+        },
+        "required": ["op"],
+    },
+    "side_effect": "read",
+    "allowed_operations": ["status", "diff", "log"],
+    "resource_class": "R0",
+    "state_scope": "episode_local",
+    "source": "local_git_cli",
+    "license": "GPL-2.0",
+    "reset_policy": "none",
+    "exec_mode": "local_deterministic",
+}
+
+PYTEST_MANIFEST: dict[str, Any] = {
+    "name": "pytest.local",
+    "version": "0.1.0",
+    "description": "Run pytest inside the episode workspace and return exit code, duration and output tail.",
+    "input_schema": {
+        "type": "object",
+        "properties": {
+            "op": {"type": "string", "enum": ["run"]},
+            "path": {"type": "string"},
+            "timeout_s": {"type": "integer"},
+            "max_output_chars": {"type": "integer"},
+        },
+        "required": ["op", "path"],
+    },
+    "side_effect": "read_write",
+    "allowed_operations": ["run"],
+    "required_by_op": {"run": ["op", "path"]},
+    "resource_class": "R0",
+    "state_scope": "episode_local",
+    "source": "local_pytest",
+    "license": "MIT",
+    "reset_policy": "none",
+    "exec_mode": "local_deterministic",
+}
+
+TOOL_MANIFESTS: dict[str, dict[str, Any]] = {
+    "fs": FS_MANIFEST,
+    "sqlite": SQLITE_MANIFEST,
+    "sqlite.local": SQLITE_WRITE_MANIFEST,
+    "filesystem.mcp": FILESYSTEM_MCP_MANIFEST,
+    "sqlite.mcp": SQLITE_MCP_MANIFEST,
+    "git.local": GIT_MANIFEST,
+    "pytest.local": PYTEST_MANIFEST,
+}
 
 _TYPE_CHECKS: dict[str, Callable[[Any], bool]] = {
     "object": lambda value: isinstance(value, dict),
@@ -130,6 +258,36 @@ def snapshot_dir(root: str | Path) -> dict[str, Any]:
         "paths": [row["path"] for row in files[:50]],
     }
 
+
+def extract_initial_archive(root: str | Path) -> list[str]:
+    """Extract a task's optional repo.zip into the workspace, safely.
+
+    Code-repair fixtures store a clean Git repository as repo.zip so the outer
+    dataset repository never contains a nested .git directory.  The archive is
+    removed after extraction; paths are checked against traversal.
+    """
+    base = Path(root).resolve()
+    archive = base / "repo.zip"
+    if not archive.is_file():
+        return []
+    extracted: list[str] = []
+    with zipfile.ZipFile(archive) as bundle:
+        for info in bundle.infolist():
+            name = info.filename.replace("\\", "/")
+            if name.startswith("/") or ".." in Path(name).parts:
+                raise ValueError("archive entry escapes workspace")
+            target = (base / name).resolve()
+            if target != base and base not in target.parents:
+                raise ValueError("archive entry escapes workspace")
+            if info.is_dir():
+                target.mkdir(parents=True, exist_ok=True)
+            else:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with bundle.open(info) as source, target.open("wb") as output:
+                    shutil.copyfileobj(source, output)
+            extracted.append(name)
+    archive.unlink()
+    return extracted
 
 SideEffect = str
 Approver = Callable[[str, str, dict[str, Any]], bool]
@@ -253,6 +411,7 @@ class FsAdapter(ToolAdapter):
                 dest = self.workspace / rel
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(path, dest)
+        extract_initial_archive(self.workspace)
         return {"ok": True, **self.snapshot()}
 
     def snapshot(self) -> dict[str, Any]:
@@ -435,11 +594,524 @@ class SqliteAdapter(ToolAdapter):
         }
 
 
+class WritableSqliteAdapter(SqliteAdapter):
+    """Read-write SQLite adapter for the data-reconciliation write task.
+
+    Reads reuse the parent query/tables/schema implementation.  Writes are
+    limited to explicit DML/DDL heads; ATTACH, PRAGMA and SELECT-through-execute
+    are rejected by the head check and by the authorizer.  Every write commits
+    on success and rolls back on failure, so a constraint violation is visible
+    to the executor and does not leave a partial transaction.
+    """
+
+    manifest = SQLITE_WRITE_MANIFEST
+    _ALLOWED_ACTIONS = {
+        getattr(sqlite3, action)
+        for action in (
+            "SQLITE_SELECT",
+            "SQLITE_READ",
+            "SQLITE_FUNCTION",
+            "SQLITE_RECURSIVE",
+            "SQLITE_TRANSACTION",
+            "SQLITE_INSERT",
+            "SQLITE_UPDATE",
+            "SQLITE_DELETE",
+            "SQLITE_CREATE_TABLE",
+            "SQLITE_DROP_TABLE",
+            "SQLITE_CREATE_INDEX",
+            "SQLITE_DROP_INDEX",
+        )
+        if hasattr(sqlite3, action)
+    }
+    _WRITE_HEADS = {"INSERT", "UPDATE", "DELETE", "REPLACE", "CREATE", "DROP"}
+
+    def __init__(self, workspace: str | Path, initial_source: str | Path | None = None) -> None:
+        super().__init__(workspace)
+        self.initial_source = Path(initial_source).resolve() if initial_source else None
+
+    def _connect(self, rel: str) -> sqlite3.Connection:
+        target = self._resolve(rel)
+        if not target.is_file():
+            raise FileNotFoundError(rel)
+        conn = sqlite3.connect(str(target), timeout=5.0)
+        try:
+            conn.execute("PRAGMA foreign_keys=ON")
+            conn.execute("PRAGMA busy_timeout=5000")
+            conn.set_authorizer(self._authorizer)
+        except Exception:
+            conn.close()
+            raise
+        return conn
+
+    @staticmethod
+    def _head(sql: str) -> str:
+        return sql.strip().split(None, 1)[0].upper() if sql.strip() else ""
+
+    def _params(self, params: Any) -> list[Any]:
+        if params is None:
+            return []
+        if not isinstance(params, (list, tuple)):
+            raise ValueError("params must be a JSON array")
+        return list(params)
+
+    def _execute(self, rel: str, sql: str, params: Any) -> str:
+        head = self._head(sql)
+        if head not in self._WRITE_HEADS:
+            raise ValueError("execute only accepts INSERT/UPDATE/DELETE/REPLACE/CREATE/DROP")
+        conn = self._connect(rel)
+        try:
+            cur = conn.execute(sql, self._params(params))
+            conn.commit()
+            result = {
+                "op": "execute",
+                "row_count": cur.rowcount,
+                "last_row_id": cur.lastrowid,
+                "total_changes": conn.total_changes,
+            }
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+        return json.dumps(result, ensure_ascii=False, sort_keys=True)
+
+    def _executemany(self, rel: str, sql: str, params: Any) -> str:
+        head = self._head(sql)
+        if head not in {"INSERT", "UPDATE", "DELETE", "REPLACE"}:
+            raise ValueError("executemany only accepts INSERT/UPDATE/DELETE/REPLACE")
+        if not isinstance(params, (list, tuple)):
+            raise ValueError("params must be a JSON array of rows")
+        rows = []
+        for row in params:
+            if not isinstance(row, (list, tuple)):
+                raise ValueError("each params item must be a JSON array")
+            rows.append(list(row))
+        conn = self._connect(rel)
+        try:
+            cur = conn.executemany(sql, rows)
+            conn.commit()
+            result = {
+                "op": "executemany",
+                "row_count": cur.rowcount,
+                "rows_submitted": len(rows),
+                "total_changes": conn.total_changes,
+            }
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+        return json.dumps(result, ensure_ascii=False, sort_keys=True)
+
+    def call(self, args: dict[str, Any]) -> str:
+        op = str(args.get("op", ""))
+        db = str(args.get("db", ""))
+        if op in {"query", "tables", "schema"}:
+            return super().call(args)
+        if op == "execute":
+            return self._execute(db, str(args.get("sql", "")), args.get("params"))
+        if op == "executemany":
+            return self._executemany(db, str(args.get("sql", "")), args.get("params"))
+        raise ValueError(f"unknown op: {op!r}")
+
+    def reset(self) -> dict[str, Any]:
+        copied: list[str] = []
+        if self.initial_source and self.initial_source.exists():
+            for source in sorted(self.initial_source.rglob("*.db")):
+                rel = source.relative_to(self.initial_source)
+                target = (self.workspace / rel).resolve()
+                if target != self.workspace and self.workspace not in target.parents:
+                    raise ValueError("initial database path escapes workspace")
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(source, target)
+                copied.append(rel.as_posix())
+        return {
+            "ok": True,
+            "name": "sqlite.local",
+            "reset_policy": "copy_initial_state",
+            "copied": copied,
+        }
+
+    def health(self) -> dict[str, Any]:
+        return {
+            "ok": True,
+            "name": "sqlite.local",
+            "workspace": str(self.workspace),
+            "read_only": False,
+            "sqlite_version": sqlite3.sqlite_version,
+            "initial_source": str(self.initial_source) if self.initial_source else None,
+        }
+
+
+class McpToolAdapter(ToolAdapter):
+    """Client for a local stdio protocol server.
+
+    The server runs as a child process of the runner.  Requests are a small
+    JSON-RPC subset, matching runner/mcp_servers/common.py; this is not the
+    official SDK and the manifest says so.
+    """
+
+    server_module = ""
+    remote_tool_name = ""
+
+    def __init__(
+        self,
+        workspace: str | Path,
+        initial_source: str | Path | None = None,
+        manifest: dict[str, Any] | None = None,
+    ) -> None:
+        super().__init__(manifest or type(self).manifest)
+        self.workspace = Path(workspace).resolve()
+        self.workspace.mkdir(parents=True, exist_ok=True)
+        self.initial_source = (
+            Path(initial_source).resolve() if initial_source is not None else None
+        )
+        self._process: subprocess.Popen[str] | None = None
+        self._request_id = 0
+        self._closed = False
+        self._start()
+
+    def _start(self) -> None:
+        code_root = Path(__file__).resolve().parents[1]
+        command = [
+            sys.executable,
+            "-m",
+            self.server_module,
+            "--workspace",
+            str(self.workspace),
+        ]
+        if self.initial_source is not None:
+            command.extend(["--initial-source", str(self.initial_source)])
+        env = dict(os.environ)
+        existing = env.get("PYTHONPATH", "")
+        env["PYTHONPATH"] = str(code_root) + (os.pathsep + existing if existing else "")
+        env["PYTHONUNBUFFERED"] = "1"
+        try:
+            self._process = subprocess.Popen(
+                command,
+                cwd=str(code_root),
+                env=env,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                text=True,
+                bufsize=1,
+            )
+            self._request(
+                "initialize",
+                {
+                    "protocolVersion": "2024-11-05",
+                    "capabilities": {},
+                    "clientInfo": {"name": "agent-workflow-runner", "version": "0.1.0"},
+                },
+            )
+            self._notify("notifications/initialized", {})
+        except Exception:
+            self.close()
+            raise
+
+    def _send(self, payload: dict[str, Any]) -> None:
+        process = self._process
+        if process is None or process.poll() is not None or process.stdin is None:
+            raise RuntimeError(f"protocol server for {self.name} is not running")
+        process.stdin.write(json.dumps(payload, ensure_ascii=False) + "\n")
+        process.stdin.flush()
+
+    def _notify(self, method: str, params: dict[str, Any]) -> None:
+        self._send({"jsonrpc": "2.0", "method": method, "params": params})
+
+    def _request(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
+        process = self._process
+        if process is None or process.stdout is None:
+            raise RuntimeError(f"protocol server for {self.name} is not running")
+        self._request_id += 1
+        request_id = self._request_id
+        self._send(
+            {
+                "jsonrpc": "2.0",
+                "id": request_id,
+                "method": method,
+                "params": params,
+            }
+        )
+        while True:
+            line = process.stdout.readline()
+            if not line:
+                raise RuntimeError(f"protocol server for {self.name} closed its output")
+            try:
+                message = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(message, dict) or message.get("id") != request_id:
+                continue
+            if "error" in message:
+                error = message.get("error") or {}
+                raise RuntimeError(
+                    f"protocol error from {self.name}: {error.get('code')} {error.get('message')}"
+                )
+            result = message.get("result")
+            return result if isinstance(result, dict) else {}
+
+    def call(self, args: dict[str, Any]) -> str:
+        result = self._request(
+            "tools/call",
+            {"name": self.remote_tool_name, "arguments": args},
+        )
+        content = result.get("content") or []
+        text = "\n".join(
+            str(item.get("text", ""))
+            for item in content
+            if isinstance(item, dict)
+        )
+        if result.get("isError"):
+            if text.startswith("ValueError:"):
+                raise ValueError(text)
+            if text.startswith("FileNotFoundError:"):
+                raise FileNotFoundError(text)
+            raise RuntimeError(text or "protocol tool call failed")
+        return text
+
+    def reset(self) -> dict[str, Any]:
+        return self._request("runner/reset", {})
+
+    def snapshot(self) -> dict[str, Any]:
+        return self._request("runner/snapshot", {})
+
+    def health(self) -> dict[str, Any]:
+        return self._request("runner/health", {})
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        process = self._process
+        self._process = None
+        if process is None:
+            return
+        try:
+            if process.poll() is None:
+                process.terminate()
+                try:
+                    process.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait(timeout=2)
+        except Exception:
+            pass
+        for stream in (process.stdin, process.stdout):
+            try:
+                if stream is not None:
+                    stream.close()
+            except Exception:
+                pass
+
+    def __del__(self) -> None:
+        try:
+            self.close()
+        except Exception:
+            pass
+
+
+class FilesystemMcpAdapter(McpToolAdapter):
+    manifest = FILESYSTEM_MCP_MANIFEST
+    server_module = "runner.mcp_servers.filesystem_server"
+    remote_tool_name = "filesystem"
+
+
+class SqliteMcpAdapter(McpToolAdapter):
+    manifest = SQLITE_MCP_MANIFEST
+    server_module = "runner.mcp_servers.sqlite_server"
+    remote_tool_name = "sqlite"
+
+
+class GitAdapter(ToolAdapter):
+    """Read-only Git CLI backend rooted at one episode workspace."""
+
+    manifest = GIT_MANIFEST
+
+    def __init__(self, workspace: str | Path) -> None:
+        super().__init__(GIT_MANIFEST)
+        self.workspace = Path(workspace).resolve()
+        self.workspace.mkdir(parents=True, exist_ok=True)
+
+    def _run(self, args: list[str], timeout: float = 10.0) -> subprocess.CompletedProcess[str]:
+        try:
+            return subprocess.run(
+                ["git", "-C", str(self.workspace), *args],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=timeout,
+                check=False,
+            )
+        except FileNotFoundError as exc:
+            raise RuntimeError("git executable not found") from exc
+        except subprocess.TimeoutExpired as exc:
+            raise TimeoutError("git timed out") from exc
+
+    def _clamp(self, value: Any, default: int, low: int, high: int) -> int:
+        try:
+            number = int(value)
+        except (TypeError, ValueError):
+            number = default
+        return max(low, min(high, number))
+
+    def call(self, args: dict[str, Any]) -> str:
+        op = str(args.get("op", ""))
+        if op == "status":
+            proc = self._run(["status", "--porcelain=v1", "--branch"])
+        elif op == "diff":
+            command = ["diff", "HEAD", "--no-color"]
+            path = args.get("path")
+            if path:
+                command.extend(["--", str(path)])
+            proc = self._run(command)
+        elif op == "log":
+            limit = self._clamp(args.get("max_lines"), 20, 1, 100)
+            command = ["log", "--oneline", "--no-color", f"-n{limit}"]
+            ref = args.get("ref")
+            if ref:
+                command.append(str(ref))
+            proc = self._run(command)
+        else:
+            raise ValueError(f"unknown op: {op!r}")
+        if proc.returncode != 0:
+            raise RuntimeError(proc.stderr.strip() or f"git exit {proc.returncode}")
+        output = proc.stdout
+        limit_chars = self._clamp(args.get("max_output_chars"), 12000, 500, 40000)
+        if len(output) > limit_chars:
+            output = output[:limit_chars] + "\n...[truncated]"
+        return output
+
+    def snapshot(self) -> dict[str, Any]:
+        try:
+            head = self._run(["rev-parse", "HEAD"]).stdout.strip()
+        except Exception:
+            head = None
+        try:
+            status = self._run(["status", "--porcelain=v1"]).stdout
+        except Exception:
+            status = ""
+        return {"head": head, "status": status}
+
+    def health(self) -> dict[str, Any]:
+        try:
+            version = self._run(["--version"]).stdout.strip()
+        except Exception as exc:
+            version = f"unavailable: {exc}"
+        return {
+            "ok": True,
+            "name": "git.local",
+            "workspace": str(self.workspace),
+            "git_version": version,
+            "read_only": True,
+        }
+
+
+class PytestAdapter(ToolAdapter):
+    """Run pytest inside one episode workspace."""
+
+    manifest = PYTEST_MANIFEST
+
+    def __init__(self, workspace: str | Path) -> None:
+        super().__init__(PYTEST_MANIFEST)
+        self.workspace = Path(workspace).resolve()
+        self.workspace.mkdir(parents=True, exist_ok=True)
+
+    def _resolve(self, rel: str) -> Path:
+        if not rel:
+            raise ValueError("path is required")
+        candidate = Path(rel)
+        if candidate.is_absolute():
+            raise ValueError("absolute paths are not allowed")
+        target = (self.workspace / candidate).resolve()
+        if target != self.workspace and self.workspace not in target.parents:
+            raise ValueError("path escapes workspace")
+        if not target.exists():
+            raise FileNotFoundError(rel)
+        return target
+
+    def _clamp(self, value: Any, default: int, low: int, high: int) -> int:
+        try:
+            number = int(value)
+        except (TypeError, ValueError):
+            number = default
+        return max(low, min(high, number))
+
+    @staticmethod
+    def _tail(text: Any, limit: int) -> str:
+        rendered = text.decode("utf-8", "replace") if isinstance(text, bytes) else str(text or "")
+        return rendered[-limit:]
+
+    def call(self, args: dict[str, Any]) -> str:
+        if str(args.get("op", "")) != "run":
+            raise ValueError(f"unknown op: {args.get('op')!r}")
+        target = self._resolve(str(args.get("path", "")))
+        timeout_s = self._clamp(args.get("timeout_s"), 60, 1, 600)
+        limit = self._clamp(args.get("max_output_chars"), 8000, 500, 40000)
+        started = time.perf_counter()
+        timed_out = False
+        exit_code: int | None
+        try:
+            proc = subprocess.run(
+                [sys.executable, "-m", "pytest", str(target), "-q"],
+                cwd=str(self.workspace),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=timeout_s,
+                check=False,
+            )
+            exit_code = proc.returncode
+            stdout, stderr = proc.stdout, proc.stderr
+        except subprocess.TimeoutExpired as exc:
+            timed_out = True
+            exit_code = 124
+            stdout, stderr = exc.stdout, exc.stderr
+        duration_ms = round((time.perf_counter() - started) * 1000, 3)
+        result = {
+            "op": "run",
+            "target": target.relative_to(self.workspace).as_posix(),
+            "exit_code": exit_code,
+            "timed_out": timed_out,
+            "passed": exit_code == 0,
+            "duration_ms": duration_ms,
+            "stdout_tail": self._tail(stdout, limit),
+            "stderr_tail": self._tail(stderr, min(limit, 4000)),
+        }
+        return json.dumps(result, ensure_ascii=False, sort_keys=True)
+
+    def health(self) -> dict[str, Any]:
+        try:
+            proc = subprocess.run(
+                [sys.executable, "-m", "pytest", "--version"],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=10,
+                check=False,
+            )
+            version = (proc.stdout or proc.stderr).strip()
+        except Exception as exc:
+            version = f"unavailable: {exc}"
+        return {
+            "ok": True,
+            "name": "pytest.local",
+            "workspace": str(self.workspace),
+            "pytest_version": version,
+        }
+
+
 class ToolRegistry:
     """Name -> adapter map.  An episode can only instantiate registered tools."""
 
     def __init__(self, adapters: Iterable[ToolAdapter] = ()) -> None:
         self._adapters: dict[str, ToolAdapter] = {}
+        self._closed = False
+        atexit.register(self.close)
         for adapter in adapters:
             self.add(adapter)
 
@@ -477,6 +1149,22 @@ class ToolRegistry:
             if allowed is None or name in allowed
         }
 
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        try:
+            atexit.unregister(self.close)
+        except Exception:
+            pass
+        for adapter in self._adapters.values():
+            closer = getattr(adapter, "close", None)
+            if callable(closer):
+                try:
+                    closer()
+                except Exception:
+                    pass
+
 
 def build_registry(
     workspace: str | Path,
@@ -485,8 +1173,9 @@ def build_registry(
 ) -> ToolRegistry:
     """Build the registry for one episode.
 
-    B1.1 ships filesystem and read-only SQLite; later B1.2-B1.3 add Git,
-    MCP and HTTP adapters here without changing the orchestrator.
+    B1.2 ships filesystem, SQLite (read-only and read-write), two local
+    stdio protocol servers, read-only Git and local pytest.  Later B1.3 adds
+    HTTP and cloud adapters here without changing the orchestrator.
     """
     registry = ToolRegistry()
     for name in dict.fromkeys(str(item) for item in allowed):
@@ -494,6 +1183,16 @@ def build_registry(
             registry.add(FsAdapter(workspace, initial_source))
         elif name == "sqlite":
             registry.add(SqliteAdapter(workspace))
+        elif name == "sqlite.local":
+            registry.add(WritableSqliteAdapter(workspace, initial_source))
+        elif name == "filesystem.mcp":
+            registry.add(FilesystemMcpAdapter(workspace, initial_source))
+        elif name == "sqlite.mcp":
+            registry.add(SqliteMcpAdapter(workspace, initial_source))
+        elif name == "git.local":
+            registry.add(GitAdapter(workspace))
+        elif name == "pytest.local":
+            registry.add(PytestAdapter(workspace))
         else:
             raise ValueError(f"no adapter registered for tool: {name}")
     return registry
@@ -642,7 +1341,7 @@ class ToolRuntime:
             status, error = "ok", ""
         except Exception as exc:  # noqa: BLE001 - tool errors are data
             content, status, error = "", "error", f"{type(exc).__name__}: {exc}"
-            if name == "sqlite" and isinstance(exc, (ValueError, FileNotFoundError)):
+            if name in {"sqlite", "sqlite.local", "sqlite.mcp", "git.local", "pytest.local"} and isinstance(exc, (ValueError, FileNotFoundError)):
                 origin_hint = "policy"
         finally:
             latency_ms = (time.perf_counter_ns() - t0) / 1e6
@@ -685,7 +1384,7 @@ class ToolRuntime:
                 "sampling_hz": self.sampling_hz,
                 "authoritative": self.authoritative,
                 "measurement_location": self.measurement_location,
-                "exec_mode": self.exec_mode,
+                "exec_mode": str(self._manifests.get(name, {}).get("exec_mode") or self.exec_mode),
             },
         )
 

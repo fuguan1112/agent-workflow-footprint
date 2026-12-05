@@ -14,6 +14,15 @@ from typing import Any
 from .episode import Action, Observation
 
 
+_TOOL_NAME_SAFE = re.compile(r"[^A-Za-z0-9_-]")
+
+
+def safe_tool_name(name: str) -> str:
+    """Map an internal tool name to the provider's function-name character set."""
+    cleaned = _TOOL_NAME_SAFE.sub("_", str(name)).strip("_")
+    return (cleaned or "tool")[:64]
+
+
 class ScriptedAgent:
     """Reads a fixed action list; useful for contract/smoke tests."""
 
@@ -89,6 +98,17 @@ class OpenAIAgent:
         self.external_plan = external_plan
         self.plan_done = not plan_track or external_plan is not None
         self.seed = seed
+        self.tool_name_map: dict[str, str] = {}
+        used: set[str] = set()
+        for tool in tools:
+            original = str(tool["name"])
+            candidate = safe_tool_name(original)
+            suffix = 2
+            while candidate in used:
+                candidate = f"{safe_tool_name(original)[:60]}_{suffix}"
+                suffix += 1
+            used.add(candidate)
+            self.tool_name_map[candidate] = original
         self.seed_sent = False
         self.last_response_meta: dict[str, Any] = {}
         self.model = cfg.get("model", os.environ.get("DEEPSEEK_MODEL", "deepseek-chat"))
@@ -103,17 +123,22 @@ class OpenAIAgent:
         self.last_usage: dict[str, Any] = {}
 
     def _schemas(self) -> list[dict[str, Any]]:
-        return [
-            {
+        schemas = []
+        for tool in self.tools:
+            original = str(tool["name"])
+            safe = next(
+                (alias for alias, name in self.tool_name_map.items() if name == original),
+                safe_tool_name(original),
+            )
+            schemas.append({
                 "type": "function",
                 "function": {
-                    "name": tool["name"],
+                    "name": safe,
                     "description": tool["description"],
                     "parameters": tool["input_schema"],
                 },
-            }
-            for tool in self.tools
-        ]
+            })
+        return schemas
 
     def _system(self) -> str:
         text = (
@@ -234,7 +259,7 @@ class OpenAIAgent:
         meta = response_meta or {}
         return Action(
             kind="tool_call",
-            tool=fn["name"],
+            tool=self.tool_name_map.get(str(fn.get("name", "")), str(fn.get("name", ""))),
             args=args,
             usage=usage if first else None,
             latency_ms=latency_ms if first else 0.0,

@@ -1,0 +1,96 @@
+{
+  "version": "0.2",
+  "task_id": "data-reconciliation-002",
+  "family": "data_reconciliation",
+  "source": "synthetic",
+  "license": "CC-BY-4.0",
+  "state_scope": "episode_local",
+  "min_resource_tier": "T1",
+  "plan_track": true,
+  "prompt": "你在工作区 data/recon.db 中做三表净额对账。orders 是订单，payments 是支付，refunds 是退款。按 order_id 计算净额：去重后的支付合计减去退款合计；payments 中同一个 external_ref 只计一次，保留任意一条（同一 external_ref 的金额相同）。缺失支付或退款按 0 计。创建 recon 表，字段为 order_id、net_amount、status；status 规则：没有支付记 missing_payment；净额小于订单金额记 underpaid；净额大于订单金额记 overpaid；等于记 paid。按 order_id 升序写入。不要修改源表 orders、payments、refunds。",
+  "tools": [
+    "sqlite.mcp"
+  ],
+  "success_check": [
+    {
+      "type": "sql_assert",
+      "name": "recon_rows",
+      "db": "data/recon.db",
+      "sql": "SELECT order_id, net_amount, status FROM recon ORDER BY order_id",
+      "expected": [
+        [
+          "O-1001",
+          10000,
+          "paid"
+        ],
+        [
+          "O-1002",
+          15000,
+          "underpaid"
+        ],
+        [
+          "O-1003",
+          15000,
+          "paid"
+        ],
+        [
+          "O-1004",
+          0,
+          "missing_payment"
+        ],
+        [
+          "O-1005",
+          10000,
+          "overpaid"
+        ],
+        [
+          "O-1006",
+          0,
+          "underpaid"
+        ],
+        [
+          "O-1007",
+          7000,
+          "paid"
+        ],
+        [
+          "O-1008",
+          5000,
+          "underpaid"
+        ]
+      ]
+    },
+    {
+      "type": "sql_assert",
+      "name": "source_counts",
+      "db": "data/recon.db",
+      "sql": "SELECT (SELECT COUNT(*) FROM orders), (SELECT COUNT(*) FROM payments), (SELECT COUNT(*) FROM refunds)",
+      "expected": [
+        [
+          8,
+          9,
+          3
+        ]
+      ]
+    }
+  ],
+  "budget": {
+    "max_steps": 20,
+    "max_tool_calls": 20,
+    "max_tokens": 40000,
+    "max_usd": 0.06
+  },
+  "initial_state": {
+    "source": "tasks/data-reconciliation-002/initial"
+  },
+  "planner": {
+    "enabled": true,
+    "provider": "deepseek",
+    "model": "deepseek-v4-pro",
+    "base_url": "https://api.deepseek.com",
+    "api_key_env": "DEEPSEEK_API_KEY",
+    "temperature": 0.2,
+    "max_tokens": 8000,
+    "timeout_s": 120
+  }
+}

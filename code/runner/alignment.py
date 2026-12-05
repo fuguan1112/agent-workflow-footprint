@@ -124,6 +124,13 @@ def compute_alignment(plan: dict[str, Any] | None, events: Iterable[dict[str, An
             "edge_source": "parent_id",
             "plan_nodes": 0,
             "exec_nodes": len(exec_nodes),
+            "planned_tool_steps": 0,
+            "matched_tool_steps": 0,
+            "unplanned_tool_calls": 0,
+            "unmatched_plan_steps": 0,
+            "plan_followed": None,
+            "plan_relation": "not_applicable",
+            "first_divergence_node": None,
             "notes": "no plan.json; alignment not computed",
         }
 
@@ -212,6 +219,29 @@ def compute_alignment(plan: dict[str, Any] | None, events: Iterable[dict[str, An
         if e_src is not None and e_dst is not None and e_src > e_dst:
             order_violations += 1
 
+    planned_tool_steps = sum(1 for step in steps if step.get("tool"))
+    matched_tool_steps = matched
+    unplanned_tool_calls = len(exec_nodes) - matched
+    unmatched_plan_steps = planned_tool_steps - matched
+    plan_followed = (
+        None
+        if planned_tool_steps == 0
+        else (
+            unmatched_plan_steps == 0
+            and unplanned_tool_calls == 0
+            and order_violations == 0
+        )
+    )
+    plan_relation = "not_applicable" if planned_tool_steps == 0 else ("aligned" if plan_followed else "diverged")
+
+    divergence_indices = [index for index in range(len(exec_nodes)) if index not in exec_used]
+    for src, dst in plan_edge_matched:
+        e_src = plan_to_exec.get(plan_id_to_index[src])
+        e_dst = plan_to_exec.get(plan_id_to_index[dst])
+        if e_src is not None and e_dst is not None and e_src > e_dst:
+            divergence_indices.append(e_dst)
+    first_divergence_node = exec_ids[min(divergence_indices)] if divergence_indices else None
+
     exec_edges_by_id = {(item[0], item[1]) for item in exec_edges}
     plan_depth = _longest_depth(plan_ids, plan_edges)
     exec_depth = _longest_depth(exec_ids, exec_edges_by_id)
@@ -240,7 +270,35 @@ def compute_alignment(plan: dict[str, Any] | None, events: Iterable[dict[str, An
         "plan_nodes": len(steps),
         "exec_nodes": len(exec_nodes),
         "plan_matched_nodes": matched,
+        "planned_tool_steps": planned_tool_steps,
+        "matched_tool_steps": matched_tool_steps,
+        "unplanned_tool_calls": unplanned_tool_calls,
+        "unmatched_plan_steps": unmatched_plan_steps,
+        "plan_followed": plan_followed,
+        "plan_relation": plan_relation,
+        "first_divergence_node": first_divergence_node,
         "notes": "approximate; execution edges come from parent_id and are a sequence chain",
+    }
+
+
+def classify_outcome(task_outcome: str, plan_present: bool, alignment: dict[str, Any]) -> dict[str, Any]:
+    """Combine the task result and the descriptive plan relation without changing the main pass."""
+    relation = str(alignment.get("plan_relation") or "not_applicable")
+    followed = alignment.get("plan_followed")
+    if not plan_present or relation == "not_applicable":
+        joint_outcome = "no_plan"
+    elif task_outcome == "pass":
+        joint_outcome = "success_and_followed" if followed is True else "success_but_diverged"
+    elif task_outcome == "fail":
+        joint_outcome = "failure_and_followed" if followed is True else "failure_and_diverged"
+    else:
+        joint_outcome = "not_classified"
+    return {
+        "task_outcome": task_outcome,
+        "plan_relation": relation,
+        "plan_followed": followed,
+        "joint_outcome": joint_outcome,
+        "strict_task_and_plan_success": bool(task_outcome == "pass" and followed is True),
     }
 
 

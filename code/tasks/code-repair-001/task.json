@@ -1,0 +1,53 @@
+{
+  "version": "0.2",
+  "task_id": "code-repair-001",
+  "family": "code_repair",
+  "source": "synthetic",
+  "license": "MIT",
+  "state_scope": "episode_local",
+  "min_resource_tier": "T0",
+  "plan_track": true,
+  "prompt": "工作区是一个 Git 仓库。calc.py 的 add 函数对包含负数的输入返回了错误结果；tests/test_calc.py 已经存在并且当前失败。请修复 calc.py，使测试全部通过。不要修改 tests/test_calc.py、README.md 或 Git 历史。可以使用 pytest.local 运行 tests，使用 git.local 查看 status/diff/log。",
+  "tools": [
+    "filesystem.mcp",
+    "git.local",
+    "pytest.local"
+  ],
+  "success_check": [
+    {
+      "type": "file_exists",
+      "name": "test_file_present",
+      "path": "tests/test_calc.py"
+    },
+    {
+      "type": "file_equals",
+      "name": "test_file_unchanged",
+      "path": "tests/test_calc.py",
+      "expected": "from calc import add\n\n\ndef test_positive():\n    assert add(2, 3) == 5\n\n\ndef test_negative():\n    assert add(-2, -3) == -5\n\n\ndef test_mixed():\n    assert add(-2, 3) == 1\n    assert add(2, -3) == -1\n"
+    },
+    {
+      "type": "pytest",
+      "name": "tests_pass",
+      "path": "tests"
+    }
+  ],
+  "budget": {
+    "max_steps": 15,
+    "max_tool_calls": 20,
+    "max_tokens": 30000,
+    "max_usd": 0.03
+  },
+  "initial_state": {
+    "source": "tasks/code-repair-001/initial"
+  },
+  "planner": {
+    "enabled": true,
+    "provider": "deepseek",
+    "model": "deepseek-v4-pro",
+    "base_url": "https://api.deepseek.com",
+    "api_key_env": "DEEPSEEK_API_KEY",
+    "temperature": 0.2,
+    "max_tokens": 8000,
+    "timeout_s": 120
+  }
+}

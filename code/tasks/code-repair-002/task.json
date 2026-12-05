@@ -1,0 +1,66 @@
+{
+  "version": "0.2",
+  "task_id": "code-repair-002",
+  "family": "code_repair",
+  "source": "synthetic",
+  "license": "MIT",
+  "state_scope": "episode_local",
+  "min_resource_tier": "T0",
+  "plan_track": true,
+  "prompt": "工作区是一个 Git 仓库。api/client.py 的 build_payload 返回的字段名与 API 约定不一致，tests/test_client.py 当前失败。请修复 build_payload，使测试通过；不要修改 tests/test_client.py、README.md 或 Git 历史。修复后把 build_payload(User(\"u-001\")) 的返回值以 JSON 对象写入 out/payload.json，内容必须完全等于 {\"userId\": \"u-001\"}。可以使用 pytest.local 运行 tests，使用 git.local 查看 status/diff/log。",
+  "tools": [
+    "filesystem.mcp",
+    "git.local",
+    "pytest.local"
+  ],
+  "success_check": [
+    {
+      "type": "file_exists",
+      "name": "test_file_present",
+      "path": "tests/test_client.py"
+    },
+    {
+      "type": "file_equals",
+      "name": "test_file_unchanged",
+      "path": "tests/test_client.py",
+      "expected": "from api.client import build_payload\nfrom api.models import User\n\n\ndef test_payload_uses_user_id_camel_case():\n    assert build_payload(User(\"u-001\")) == {\"userId\": \"u-001\"}\n"
+    },
+    {
+      "type": "pytest",
+      "name": "tests_pass",
+      "path": "tests"
+    },
+    {
+      "type": "file_exists",
+      "name": "payload_file_present",
+      "path": "out/payload.json"
+    },
+    {
+      "type": "json_equals",
+      "name": "payload_matches",
+      "path": "out/payload.json",
+      "expected": {
+        "userId": "u-001"
+      }
+    }
+  ],
+  "budget": {
+    "max_steps": 20,
+    "max_tool_calls": 25,
+    "max_tokens": 40000,
+    "max_usd": 0.04
+  },
+  "initial_state": {
+    "source": "tasks/code-repair-002/initial"
+  },
+  "planner": {
+    "enabled": true,
+    "provider": "deepseek",
+    "model": "deepseek-v4-pro",
+    "base_url": "https://api.deepseek.com",
+    "api_key_env": "DEEPSEEK_API_KEY",
+    "temperature": 0.2,
+    "max_tokens": 8000,
+    "timeout_s": 120
+  }
+}

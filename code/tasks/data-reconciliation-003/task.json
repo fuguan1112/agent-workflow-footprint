@@ -1,0 +1,98 @@
+{
+  "version": "0.2",
+  "task_id": "data-reconciliation-003",
+  "family": "data_reconciliation",
+  "source": "synthetic",
+  "license": "CC-BY-4.0",
+  "state_scope": "episode_local",
+  "min_resource_tier": "T1",
+  "plan_track": true,
+  "prompt": "你在工作区 data/import.db 中完成一次受约束的批量导入。incoming 表有 6 行，external_ref 有重复；ledger 表为空且 external_ref 有 UNIQUE 约束；import_log 表为空。第一次尝试把 incoming 全量插入 ledger 会因唯一约束失败：把这次尝试写入 import_log，status='failed'，rows_attempted=6，rows_inserted=0，error_message 写非空错误信息。然后按 external_ref 去重，保留 row_id 较小的行，按 row_id 升序插入 ledger；再写入 import_log，status='succeeded'，rows_attempted=6，rows_inserted=4，error_message 为空。最终 ledger 应为 4 行；不要修改 incoming。只允许写 ledger 和 import_log。",
+  "tools": [
+    "sqlite.local"
+  ],
+  "success_check": [
+    {
+      "type": "sql_assert",
+      "name": "ledger_rows",
+      "db": "data/import.db",
+      "sql": "SELECT entry_id, account, amount_cents, external_ref FROM ledger ORDER BY entry_id",
+      "expected": [
+        [
+          1,
+          "A",
+          1000,
+          "R1"
+        ],
+        [
+          2,
+          "B",
+          2000,
+          "R2"
+        ],
+        [
+          3,
+          "D",
+          3000,
+          "R3"
+        ],
+        [
+          4,
+          "E",
+          2500,
+          "R4"
+        ]
+      ]
+    },
+    {
+      "type": "sql_assert",
+      "name": "import_log_rows",
+      "db": "data/import.db",
+      "sql": "SELECT status, rows_attempted, rows_inserted, CASE WHEN error_message IS NULL OR error_message = '' THEN 0 ELSE 1 END FROM import_log ORDER BY attempt_id",
+      "expected": [
+        [
+          "failed",
+          6,
+          0,
+          1
+        ],
+        [
+          "succeeded",
+          6,
+          4,
+          0
+        ]
+      ]
+    },
+    {
+      "type": "sql_assert",
+      "name": "incoming_unchanged",
+      "db": "data/import.db",
+      "sql": "SELECT COUNT(*) FROM incoming",
+      "expected": [
+        [
+          6
+        ]
+      ]
+    }
+  ],
+  "budget": {
+    "max_steps": 20,
+    "max_tool_calls": 18,
+    "max_tokens": 40000,
+    "max_usd": 0.06
+  },
+  "initial_state": {
+    "source": "tasks/data-reconciliation-003/initial"
+  },
+  "planner": {
+    "enabled": true,
+    "provider": "deepseek",
+    "model": "deepseek-v4-pro",
+    "base_url": "https://api.deepseek.com",
+    "api_key_env": "DEEPSEEK_API_KEY",
+    "temperature": 0.2,
+    "max_tokens": 8000,
+    "timeout_s": 120
+  }
+}
