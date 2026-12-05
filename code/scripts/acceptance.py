@@ -1,10 +1,15 @@
-"""B1.4 acceptance driver: three fresh runs per episode.
+"""Acceptance driver: one task family, one fresh run per task.
+
+A family is one of the three B1 task families.  Each invocation accepts exactly
+one family and runs each of its tasks once, from a fresh workspace.  This keeps
+acceptance cheap enough to run on demand; different families can be accepted in
+separate invocations.  Outputs live under runs/<family>/, so the directory name
+is the family name rather than a release or batch label.
 
 The target is the task's semantic final state: model-authored free text in
 ticket notes is excluded, while ticket fields, note counts, audit actions,
 refunds and policy rows are included.  Raw workspace digests are also recorded
-so byte-level and semantic stability can be compared.  Each run is fresh:
-the CLI receives --force and its own runs directory.
+so byte-level and semantic stability can be inspected.
 """
 
 from __future__ import annotations
@@ -21,20 +26,23 @@ from pathlib import Path
 from typing import Any
 
 CODE_ROOT = Path(__file__).resolve().parent.parent
-BASE = CODE_ROOT / "runs" / "b1.4-acceptance"
-EPISODES = [
-    "dr-001-deepseek-03",
-    "data-reconciliation-002-deepseek-02",
-    "data-reconciliation-003-deepseek-01",
-    "code-repair-001-deepseek-02",
-    "code-repair-002-deepseek-01",
-    "code-repair-003-deepseek-02",
-    "customer-tickets-001-deepseek-02",
-    "customer-tickets-002-deepseek-02",
-    "customer-tickets-003-deepseek-01",
-]
-REPETITIONS = 3
-MAX_ATTEMPTS = 2
+FAMILIES = {
+    "data-reconciliation": [
+        "dr-001-deepseek-03",
+        "data-reconciliation-002-deepseek-02",
+        "data-reconciliation-003-deepseek-01",
+    ],
+    "code-repair": [
+        "code-repair-001-deepseek-02",
+        "code-repair-002-deepseek-01",
+        "code-repair-003-deepseek-02",
+    ],
+    "customer-tickets": [
+        "customer-tickets-001-deepseek-02",
+        "customer-tickets-002-deepseek-02",
+        "customer-tickets-003-deepseek-01",
+    ],
+}
 SKIP_PARTS = {".git", "__pycache__", ".pytest_cache"}
 CODE_TASK_FILES = {
     "code-repair-001": ["calc.py", "tests/test_calc.py"],
@@ -255,12 +263,11 @@ def trace_event_count(run_dir: Path) -> int | None:
     return count
 
 
-def run_once(
-    episode_id: str, task_path: str, task_id: str, repetition: int, attempt: int
-) -> dict[str, Any]:
-    runs_dir = BASE / f"rep-{repetition}"
-    run_dir = runs_dir / episode_id
-    log_path = BASE / "logs" / f"{episode_id}-rep{repetition}-attempt{attempt}.log"
+def run_once(family: str, episode_id: str, task_id: str) -> dict[str, Any]:
+    base = CODE_ROOT / "runs" / family
+    base.mkdir(parents=True, exist_ok=True)
+    run_dir = base / episode_id
+    log_path = base / "logs" / f"{episode_id}.log"
     log_path.parent.mkdir(parents=True, exist_ok=True)
     command = [
         sys.executable,
@@ -270,9 +277,10 @@ def run_once(
         "--episode",
         str(CODE_ROOT / "episodes" / f"{episode_id}.yaml"),
         "--runs-dir",
-        str(runs_dir),
+        str(base),
         "--force",
     ]
+    started_at = utc_now()
     started = time.time()
     try:
         completed = subprocess.run(
@@ -294,15 +302,14 @@ def run_once(
     meta = load_json(run_dir / "run_meta.json")
     workspace = run_dir / "workspace"
     record: dict[str, Any] = {
+        "family": family,
         "episode_id": episode_id,
         "task_id": task_id,
-        "repetition": repetition,
-        "attempt": attempt,
         "run_dir": str(run_dir.relative_to(CODE_ROOT)).replace("\\", "/"),
-        "started_at": utc_now(),
+        "started_at": started_at,
         "duration_s": duration_s,
         "exit_code": exit_code,
-        "log": str(log_path.relative_to(CODE_ROOT)),
+        "log": str(log_path.relative_to(CODE_ROOT)).replace("\\", "/"),
         "eval_status": None if evaluation is None else evaluation.get("status"),
         "score": None if evaluation is None else evaluation.get("score"),
         "run_status": None if meta is None else meta.get("status"),
@@ -318,168 +325,124 @@ def run_once(
     }
     try:
         record["semantic_state"] = semantic_state(task_id, workspace)
-    except Exception as exc:  # keep a failed run as evidence instead of aborting the batch
+    except Exception as exc:  # keep a failed run as evidence instead of aborting the family
         record["semantic_state"] = f"error:{type(exc).__name__}"
     record["passed"] = bool(exit_code == 0 and record["eval_status"] == "pass")
     return record
 
 
-def run_episode_rep(
-    episode_id: str, task_path: str, task_id: str, repetition: int
-) -> dict[str, Any]:
-    attempts = []
-    for attempt in range(1, MAX_ATTEMPTS + 1):
-        print(f"[{episode_id}] repetition {repetition} attempt {attempt}", flush=True)
-        record = run_once(episode_id, task_path, task_id, repetition, attempt)
-        attempts.append(record)
+def write_summary(family: str, results: dict[str, Any]) -> None:
+    base = CODE_ROOT / "runs" / family
+    base.mkdir(parents=True, exist_ok=True)
+    (base / "summary.json").write_text(
+        json.dumps(results, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
+    lines = [
+        f"# {family} acceptance: one fresh run per task",
+        "",
+        f"Generated: {results['generated_at']}",
+        f"Family: {family}; tasks: {len(results['episodes'])}; runs per task: 1",
+        f"All passed: {results['all_passed']}",
+        "",
+        "| episode | eval | score | run status | tool calls | trace events | plan relation | joint outcome | semantic state |",
+        "|---|---|---|---|---|---|---|---|---|",
+    ]
+    for episode_id, record in results["episodes"].items():
+        lines.append(
+            "| {ep} | {eval} | {score} | {run} | {tools} | {events} | {plan} | {joint} | {sem} |".format(
+                ep=episode_id,
+                eval=record["eval_status"],
+                score=record["score"],
+                run=record["run_status"],
+                tools=record["tool_calls"],
+                events=record["trace_events"],
+                plan=record["plan_relation"],
+                joint=record["joint_outcome"],
+                sem=record["semantic_state"],
+            )
+        )
+    lines += [
+        "",
+        "Each task is run once from a fresh workspace. This is an acceptance sample, not a strict three-run repeatability test.",
+        "Plan relation is descriptive and does not change task pass/fail; task result is eval.status and eval.score.",
+        "Raw workspace digests and per-run records remain in summary.json.",
+        "",
+    ]
+    (base / "summary.md").write_text("\n".join(lines), encoding="utf-8")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        description="Accept one task family with one fresh run per task"
+    )
+    parser.add_argument("family", choices=sorted(FAMILIES))
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="print the selected episodes and output directory; do not run models",
+    )
+    args = parser.parse_args()
+    base = CODE_ROOT / "runs" / args.family
+    episodes = FAMILIES[args.family]
+    if args.dry_run:
+        print(
+            json.dumps(
+                {
+                    "family": args.family,
+                    "episodes": episodes,
+                    "runs_dir": str(base.relative_to(CODE_ROOT)).replace("\\", "/"),
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
+        return 0
+
+    results: dict[str, Any] = {
+        "generated_at": utc_now(),
+        "family": args.family,
+        "runs_dir": str(base.relative_to(CODE_ROOT)).replace("\\", "/"),
+        "episodes": {},
+        "all_passed": False,
+    }
+    for episode_id in episodes:
+        task_id, _task_path = load_episode_task(episode_id)
+        print(f"[{args.family}] {episode_id} (one run)", flush=True)
+        record = run_once(args.family, episode_id, task_id)
+        results["episodes"][episode_id] = record
+        results["all_passed"] = all(
+            item.get("passed") for item in results["episodes"].values()
+        )
+        write_summary(args.family, results)
         print(
             f"  -> passed={record['passed']} status={record['eval_status']} "
             f"tools={record['tool_calls']} events={record['trace_events']} "
             f"semantic={record['semantic_state']} seconds={record['duration_s']}",
             flush=True,
         )
-        if record["passed"]:
-            break
-        if attempt < MAX_ATTEMPTS:
-            time.sleep(10)
-    final = dict(attempts[-1])
-    final["attempts"] = [dict(attempt) for attempt in attempts]
-    return final
-
-
-def compare(records: list[dict[str, Any]]) -> dict[str, Any]:
-    statuses = [record["eval_status"] for record in records]
-    tools = [record["tool_calls"] for record in records]
-    events = [record["trace_events"] for record in records]
-    semantics = [record["semantic_state"] for record in records]
-    return {
-        "eval_status_consistent": len(set(statuses)) == 1,
-        "tool_calls_consistent": len(set(tools)) == 1,
-        "trace_events_consistent": len(set(events)) == 1,
-        "semantic_state_consistent": len(set(semantics)) == 1,
-        "all_passed": all(record["passed"] for record in records),
-        "result_consistent": all(record["passed"] for record in records)
-        and len(set(statuses)) == 1
-        and len(set(semantics)) == 1,
-        "consistent": all(
-            [
-                len(set(statuses)) == 1,
-                len(set(tools)) == 1,
-                len(set(events)) == 1,
-                len(set(semantics)) == 1,
-                all(record["passed"] for record in records),
-            ]
-        ),
-        "statuses": statuses,
-        "tool_calls": tools,
-        "trace_events": events,
-        "semantic_states": semantics,
-    }
-
-
-def write_summary(results: dict[str, Any]) -> None:
-    summary_json = BASE / "summary.json"
-    summary_json.write_text(
-        json.dumps(results, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
-    )
-    lines = [
-        "# B1.4 acceptance: three fresh runs per episode",
-        "",
-        f"Generated: {results['generated_at']}",
-        f"Episodes: {len(results['episodes'])}; repetitions: {REPETITIONS}; "
-        f"attempts per run: up to {MAX_ATTEMPTS}",
-        "",
-        "| episode | statuses | tool calls | trace events | semantic states | all passed | result consistent | strict consistent |",
-        "|---|---|---|---|---|---|---|---|",
-    ]
-    for episode_id, item in results["episodes"].items():
-        comparison = item["comparison"]
-        lines.append(
-            "| {ep} | {statuses} | {tools} | {events} | {states} | {passed} | {result} | {strict} |".format(
-                ep=episode_id,
-                statuses=", ".join(str(value) for value in comparison["statuses"]),
-                tools=", ".join(str(value) for value in comparison["tool_calls"]),
-                events=", ".join(str(value) for value in comparison["trace_events"]),
-                states=", ".join(str(value) for value in comparison["semantic_states"]),
-                passed=comparison["all_passed"],
-                result=comparison["result_consistent"],
-                strict=comparison["consistent"],
-            )
+    write_summary(args.family, results)
+    print(
+        json.dumps(
+            {
+                "family": args.family,
+                "all_passed": results["all_passed"],
+                "episodes": {
+                    key: {
+                        "eval_status": value["eval_status"],
+                        "score": value["score"],
+                        "run_status": value["run_status"],
+                        "tool_calls": value["tool_calls"],
+                        "trace_events": value["trace_events"],
+                    }
+                    for key, value in results["episodes"].items()
+                },
+                "summary": str((base / "summary.json").relative_to(CODE_ROOT)).replace("\\", "/"),
+            },
+            ensure_ascii=False,
+            indent=2,
         )
-    lines += [
-        "",
-        "Result consistency means every run passed, eval status matched, and the task-observable semantic state matched.",
-        "Strict consistency additionally requires identical tool-call and trace-event counts; LLM sampling makes this stricter than task success.",
-        "Raw workspace digests and full state differences remain in summary.json.",
-        "",
-    ]
-    (BASE / "summary.md").write_text("\n".join(lines), encoding="utf-8")
-
-
-def main() -> int:
-    parser = argparse.ArgumentParser(description="B1.4 acceptance driver")
-    parser.add_argument(
-        "--only",
-        nargs="*",
-        default=None,
-        help="run only these episode ids (default: all nine)",
     )
-    parser.add_argument(
-        "--reuse-summary",
-        action="store_true",
-        help="keep existing summary entries and replace only the selected episodes",
-    )
-    parser.add_argument(
-        "--recompute",
-        action="store_true",
-        help="recompute semantic states from existing workspaces without running models",
-    )
-    args = parser.parse_args()
-    selected = args.only or EPISODES
-    BASE.mkdir(parents=True, exist_ok=True)
-    results: dict[str, Any] = {
-        "generated_at": utc_now(),
-        "episodes": {},
-    }
-    if args.reuse_summary and (BASE / "summary.json").is_file():
-        previous = load_json(BASE / "summary.json") or {}
-        results["episodes"] = previous.get("episodes", {})
-    if args.recompute:
-        previous = load_json(BASE / "summary.json")
-        if previous is None:
-            print("no summary.json to recompute", flush=True)
-            return 2
-        results["episodes"] = previous.get("episodes", {})
-        for episode_id, item in results["episodes"].items():
-            for record in item["repetitions"]:
-                if record.get("run_dir"):
-                    run_dir = CODE_ROOT / record["run_dir"]
-                else:
-                    run_dir = BASE / f"rep-{record['repetition']}" / episode_id
-                workspace = run_dir / "workspace"
-                record["semantic_state"] = semantic_state(item["task_id"], workspace)
-            item["comparison"] = compare(item["repetitions"])
-            print(f"[{episode_id}] RECOMPUTED {canonical(item['comparison'])}", flush=True)
-        write_summary(results)
-        print("ACCEPTANCE SUMMARY RECOMPUTED", flush=True)
-        return 0
-    for episode_id in selected:
-        task_id, task_path = load_episode_task(episode_id)
-        repetitions = []
-        for repetition in range(1, REPETITIONS + 1):
-            repetitions.append(run_episode_rep(episode_id, task_path, task_id, repetition))
-        comparison = compare(repetitions)
-        results["episodes"][episode_id] = {
-            "task_id": task_id,
-            "task_path": task_path,
-            "repetitions": repetitions,
-            "comparison": comparison,
-        }
-        print(f"[{episode_id}] COMPARISON {canonical(comparison)}", flush=True)
-        write_summary(results)
-    write_summary(results)
-    print("ACCEPTANCE SUMMARY WRITTEN", flush=True)
-    return 0
+    return 0 if results["all_passed"] else 1
 
 
 if __name__ == "__main__":
