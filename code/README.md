@@ -109,14 +109,26 @@ runs/fs-001-scripted-01/
 `round(Σllm_call.cost_usd, 6) == run_meta.cost_usd`，`run_meta.llm_calls` 等于请求数。
 预算拦截前的那次请求也会留节点，token/成本不会漏账。
 
+## 查看计划 DAG
+
+`plan.json` 里 `steps` 是节点，`steps[].depends_on` 与 `edges` 是边。用脚本打印：
+
+```powershell
+.venv\Scripts\python.exe scripts\show_dag.py runs\<episode>
+.venv\Scripts\python.exe scripts\show_dag.py runs\<episode> --format mermaid
+```
+
+默认输出节点表（id、工具、深度、动作）与边；`--format mermaid` 可直接粘进 GitHub 的 mermaid 代码块。
+
 ## 目录
 
 ```text
 code/
-  runner/           # 薄 runner：编排器/agent/tools/observe/eval
-  tasks/fs-001/     # 任务合同 + 初始 workspace（sales.csv）
+  runner/           # 编排器 / agent / tools / observe / eval
+  tasks/            # 任务合同 + 初始 workspace（三族九题，另有远端题）
   episodes/         # 运行配置（scripted / deepseek）+ 脚本化动作
-  tests/            # 冒烟 + mocked OpenAI + 多工具/白名单/预算/异常 + 审计回归（29 条）
+  tests/            # 冒烟、mocked OpenAI、工具、策略、服务生命周期、远端（103 条）
+  scripts/          # 按任务族验收、审计、DAG 查看
   .vscode/          # 解释器与编码设置
   requirements.txt
   .env.example
