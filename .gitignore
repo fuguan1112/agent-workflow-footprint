@@ -3,8 +3,6 @@
 !/.gitignore
 !/README.md
 !/设计方案.md
-!/B1开工说明.md
-!/B1验收/
 !/notes/
 /notes/*
 !/notes/调研报告_第1周.md
@@ -24,3 +22,6 @@
 /code/.env
 __pycache__/
 *.pyc
+
+/B1验收/
+/B1开工说明.md

@@ -10,14 +10,12 @@ cd code
 .\.venv\Scripts\python.exe scripts\acceptance.py data-reconciliation  # 单族验收，另有 code-repair、customer-tickets
 ```
 
-运行环境、单题命令与云服务器操作见 [B1 验收](B1验收/README.md) 与 [运行手册](B1验收/运行手册.md)。
+运行环境与单题命令见 [code/README.md](code/README.md)。
 
 ## 文档
 
 - [设计方案](设计方案.md)：题目、三条研究问题、四层架构、四份合同、任务/工具/评测设计、双机部署。
 - [第 1 周调研报告](notes/调研报告_第1周.md)：11 个基准的现状、三判断与差距。
-- [B1 开工说明](B1开工说明.md)：B1 当前状态、边界、运行方式与推送交接。
-- [B1 验收](B1验收/README.md)：九题任务卡、工具清单、数据卡、运行手册、云服务器操作手册、验收报告与核对 JSON。
 
 ## 代码
 
