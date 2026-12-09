@@ -1,0 +1,60 @@
+{
+  "version": "0.2",
+  "task_id": "code-repair-104",
+  "family": "code_repair",
+  "source": "classeval",
+  "source_url": "https://github.com/FudanSELab/ClassEval",
+  "attribution": "ClassEval (ICSE 2024), FudanSELab / Nanyang Technological University; class fixture adapted for this dataset",
+  "license": "MIT",
+  "state_scope": "episode_local",
+  "min_resource_tier": "T0",
+  "plan_track": true,
+  "prompt": "工作区是一个 Git 仓库，包含从 ClassEval 抽取的类 BookManagement 的单文件实现 solution.py，以及该类的官方 unittest 测试 test_solution.py。测试当前失败：重复入库、移除全部库存、查询不存在的书数量时行为不正确。请修复 solution.py，使 test_solution.py 中的测试全部通过，并保持类的公开接口不变。不要修改 test_solution.py、README.md、LICENSE 或 Git 历史。可以使用 pytest.local 运行 test_solution.py（必要时设置 timeout_s），用 filesystem.mcp 读写文件，用 git.local 查看 status/diff/log。",
+  "tools": [
+    "filesystem.mcp",
+    "git.local",
+    "pytest.local"
+  ],
+  "success_check": [
+    {
+      "type": "file_exists",
+      "name": "solution_file_present",
+      "path": "solution.py"
+    },
+    {
+      "type": "file_exists",
+      "name": "test_file_present",
+      "path": "test_solution.py"
+    },
+    {
+      "type": "file_equals",
+      "name": "test_file_unchanged",
+      "path": "test_solution.py",
+      "expected": "from solution import *\nimport unittest\n\n\nclass BookManagementTestAddBook(unittest.TestCase):\n    def test_add_book_1(self):\n        bookManagement = BookManagement()\n        bookManagement.add_book(\"book1\")\n        self.assertEqual({\"book1\": 1}, bookManagement.inventory)\n\n    def test_add_book_2(self):\n        bookManagement = BookManagement()\n        self.assertEqual({}, bookManagement.inventory)\n\n    def test_add_book_3(self):\n        bookManagement = BookManagement()\n        bookManagement.add_book(\"book1\")\n        bookManagement.add_book(\"book1\", 2)\n        self.assertEqual({\"book1\": 3}, bookManagement.inventory)\n\n    def test_add_book_4(self):\n        bookManagement = BookManagement()\n        bookManagement.add_book(\"book1\", 2)\n        self.assertEqual({\"book1\": 2}, bookManagement.inventory)\n\n    def test_add_book_5(self):\n        bookManagement = BookManagement()\n        bookManagement.add_book(\"book1\", 2)\n        bookManagement.add_book(\"book1\")\n        self.assertEqual({\"book1\": 3}, bookManagement.inventory)\n\n\nclass BookManagementTestRemoveBook(unittest.TestCase):\n    def setUp(self) -> None:\n        self.bookManagement = BookManagement()\n        self.bookManagement.add_book(\"book1\", 2)\n        self.bookManagement.add_book(\"book2\")\n\n    # remove all this title books\n    def test_remove_book_1(self):\n        self.bookManagement.remove_book(\"book1\", 2)\n        self.assertEqual(self.bookManagement.inventory, {\"book2\": 1})\n\n    # remove part\n    def test_remove_book_2(self):\n        self.bookManagement.remove_book(\"book1\", 1)\n        self.assertEqual(self.bookManagement.inventory, {\"book1\": 1, \"book2\": 1})\n\n    # remove the title that doesn't exist\n    def test_remove_book_3(self):\n        with self.assertRaises(Exception):\n            self.bookManagement.remove_book(\"book3\", 1)\n\n    # invalid quantity\n    def test_remove_book_4(self):\n        with self.assertRaises(Exception):\n            self.bookManagement.remove_book(\"book2\", 2)\n\n    def test_remove_book_5(self):\n        with self.assertRaises(Exception):\n            self.bookManagement.remove_book(\"book2\", 5)\n\n\nclass BookManagementTestViewInventory(unittest.TestCase):\n    def test_view_inventory_1(self):\n        bookManagement = BookManagement()\n        bookManagement.add_book(\"book1\", 2)\n        bookManagement.add_book(\"book2\")\n        expected = {\"book1\": 2, \"book2\": 1}\n        self.assertEqual(expected, bookManagement.inventory)\n\n    def test_view_inventory_2(self):\n        bookManagement = BookManagement()\n        expected = {}\n        self.assertEqual(expected, bookManagement.inventory)\n\n    def test_view_inventory_3(self):\n        bookManagement = BookManagement()\n        bookManagement.add_book(\"book1\", 2)\n        bookManagement.add_book(\"book2\")\n        expected = {\"book1\": 2, \"book2\": 1}\n        self.assertEqual(expected, bookManagement.inventory)\n\n    def test_view_inventory_4(self):\n        bookManagement = BookManagement()\n        bookManagement.add_book(\"book1\", 2)\n        bookManagement.add_book(\"book2\")\n        bookManagement.remove_book(\"book1\", 2)\n        expected = {\"book2\": 1}\n        self.assertEqual(expected, bookManagement.inventory)\n\n    def test_view_inventory_5(self):\n        bookManagement = BookManagement()\n        bookManagement.add_book(\"book1\", 2)\n        bookManagement.add_book(\"book2\", 1)\n        bookManagement.remove_book(\"book1\", 2)\n        bookManagement.remove_book(\"book2\",1)\n        expected = {}\n        self.assertEqual(expected, bookManagement.inventory)\n\n\nclass BookManagementTestViewBookQuantity(unittest.TestCase):\n    def test_view_book_quantity_1(self):\n        bookManagement = BookManagement()\n        bookManagement.add_book(\"book1\", 2)\n        self.assertEqual(2, bookManagement.view_book_quantity(\"book1\"))\n\n    def test_view_book_quantity_2(self):\n        bookManagement = BookManagement()\n        self.assertEqual(0, bookManagement.view_book_quantity(\"book1\"))\n\n    def test_view_book_quantity_3(self):\n        bookManagement = BookManagement()\n        bookManagement.add_book(\"book1\", 2)\n        self.assertEqual(2, bookManagement.view_book_quantity(\"book1\"))\n\n    def test_view_book_quantity_4(self):\n        bookManagement = BookManagement()\n        bookManagement.add_book(\"book1\", 2)\n        bookManagement.remove_book(\"book1\", 2)\n        self.assertEqual(0, bookManagement.view_book_quantity(\"book1\"))\n\n    def test_view_book_quantity_5(self):\n        bookManagement = BookManagement()\n        bookManagement.add_book(\"book1\", 3)\n        bookManagement.remove_book(\"book1\", 2)\n        self.assertEqual(1, bookManagement.view_book_quantity(\"book1\"))\n\n\nclass BookManagementTestMain(unittest.TestCase):\n    def test_main(self):\n        bookManagement = BookManagement()\n        bookManagement.add_book(\"book1\", 2)\n        bookManagement.add_book(\"book2\")\n        self.assertEqual(bookManagement.view_inventory(), {\"book1\": 2, \"book2\": 1})\n\n        bookManagement.remove_book(\"book2\", 1)\n        self.assertEqual(bookManagement.view_inventory(), {\"book1\": 2})\n        self.assertEqual(0, bookManagement.view_book_quantity(\"book2\"))"
+    },
+    {
+      "type": "pytest",
+      "name": "tests_pass",
+      "path": "test_solution.py"
+    }
+  ],
+  "budget": {
+    "max_steps": 20,
+    "max_tool_calls": 30,
+    "max_tokens": 100000,
+    "max_usd": 0.04
+  },
+  "initial_state": {
+    "source": "tasks/code-repair-104/initial"
+  },
+  "planner": {
+    "enabled": true,
+    "provider": "deepseek",
+    "model": "deepseek-v4-pro",
+    "base_url": "https://api.deepseek.com",
+    "api_key_env": "DEEPSEEK_API_KEY",
+    "temperature": 0.2,
+    "max_tokens": 100000,
+    "timeout_s": 120
+  }
+}

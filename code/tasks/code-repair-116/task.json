@@ -1,0 +1,60 @@
+{
+  "version": "0.2",
+  "task_id": "code-repair-116",
+  "family": "code_repair",
+  "source": "classeval",
+  "source_url": "https://github.com/FudanSELab/ClassEval",
+  "attribution": "ClassEval (ICSE 2024), FudanSELab / Nanyang Technological University; class fixture adapted for this dataset",
+  "license": "MIT",
+  "state_scope": "episode_local",
+  "min_resource_tier": "T0",
+  "plan_track": true,
+  "prompt": "工作区是一个 Git 仓库，包含从 ClassEval 抽取的类 NumberConverter 的单文件实现 solution.py，以及该类的官方 unittest 测试 test_solution.py。测试当前失败：十进制转二进制、二进制转十进制、十进制转八进制不正确。请修复 solution.py，使 test_solution.py 中的测试全部通过，并保持类的公开接口不变。不要修改 test_solution.py、README.md、LICENSE 或 Git 历史。可以使用 pytest.local 运行 test_solution.py（必要时设置 timeout_s），用 filesystem.mcp 读写文件，用 git.local 查看 status/diff/log。",
+  "tools": [
+    "filesystem.mcp",
+    "git.local",
+    "pytest.local"
+  ],
+  "success_check": [
+    {
+      "type": "file_exists",
+      "name": "solution_file_present",
+      "path": "solution.py"
+    },
+    {
+      "type": "file_exists",
+      "name": "test_file_present",
+      "path": "test_solution.py"
+    },
+    {
+      "type": "file_equals",
+      "name": "test_file_unchanged",
+      "path": "test_solution.py",
+      "expected": "from solution import *\nimport unittest\n\n\nclass NumberConverterTestDecimalToBinary(unittest.TestCase):\n    def test_decimal_to_binary(self):\n        self.assertEqual('1010010110110111', NumberConverter.decimal_to_binary(42423))\n\n    def test_decimal_to_binary_2(self):\n        self.assertEqual('101001100010111', NumberConverter.decimal_to_binary(21271))\n\n    def test_decimal_to_binary_3(self):\n        self.assertEqual('1010010111010111', NumberConverter.decimal_to_binary(42455))\n\n    def test_decimal_to_binary_4(self):\n        self.assertEqual('10100101110101011', NumberConverter.decimal_to_binary(84907))\n\n    def test_decimal_to_binary_5(self):\n        self.assertEqual('101001011101010111', NumberConverter.decimal_to_binary(169815))\n\nclass NumberConverterTestBinaryToDecimal(unittest.TestCase):\n    def test_binary_to_decimal(self):\n        self.assertEqual(42423, NumberConverter.binary_to_decimal('1010010110110111'))\n\n    def test_binary_to_decimal_2(self):\n        self.assertEqual(10615, NumberConverter.binary_to_decimal('10100101110111'))\n\n    def test_binary_to_decimal_3(self):\n        self.assertEqual(42455, NumberConverter.binary_to_decimal('1010010111010111'))\n\n    def test_binary_to_decimal_4(self):\n        self.assertEqual(169819, NumberConverter.binary_to_decimal('101001011101011011'))\n\n    def test_binary_to_decimal_5(self):\n        self.assertEqual(339639, NumberConverter.binary_to_decimal('1010010111010110111'))\n\nclass NumberConvertTestDecimalToOctal(unittest.TestCase):\n    def test_decimal_to_octal(self):\n        self.assertEqual('122667', NumberConverter.decimal_to_octal(42423))\n\n    def test_decimal_to_octal_2(self):\n        self.assertEqual('51427', NumberConverter.decimal_to_octal(21271))\n\n    def test_decimal_to_octal_3(self):\n        self.assertEqual('245653', NumberConverter.decimal_to_octal(84907))\n\n    def test_decimal_to_octal_4(self):\n        self.assertEqual('513527', NumberConverter.decimal_to_octal(169815))\n\n    def test_decimal_to_octal_5(self):\n        self.assertEqual('1227256', NumberConverter.decimal_to_octal(339630))\n\nclass NumberConvertTestOctalToDecimal(unittest.TestCase):\n    def test_octal_to_decimal(self):\n        self.assertEqual(42423, NumberConverter.octal_to_decimal('122667'))\n\n    def test_octal_to_decimal_2(self):\n        self.assertEqual(21271, NumberConverter.octal_to_decimal('51427'))\n\n    def test_octal_to_decimal_3(self):\n        self.assertEqual(84907, NumberConverter.octal_to_decimal('245653'))\n\n    def test_octal_to_decimal_4(self):\n        self.assertEqual(169815, NumberConverter.octal_to_decimal('513527'))\n\n    def test_octal_to_decimal_5(self):\n        self.assertEqual(339630, NumberConverter.octal_to_decimal('1227256'))\n\nclass NumberConvertTestDecimalToHex(unittest.TestCase):\n    def test_decimal_to_hex(self):\n        self.assertEqual('a5b7', NumberConverter.decimal_to_hex(42423))\n\n    def test_decimal_to_hex_2(self):\n        self.assertEqual('5317', NumberConverter.decimal_to_hex(21271))\n\n    def test_decimal_to_hex_3(self):\n        self.assertEqual('14bab', NumberConverter.decimal_to_hex(84907))\n\n    def test_decimal_to_hex_4(self):\n        self.assertEqual('29757', NumberConverter.decimal_to_hex(169815))\n\n    def test_decimal_to_hex_5(self):\n        self.assertEqual('52eb7', NumberConverter.decimal_to_hex(339639))\n\nclass NumberConvertTestHexToDecimal(unittest.TestCase):\n    def test_hex_to_decimal(self):\n        self.assertEqual(42423, NumberConverter.hex_to_decimal('a5b7'))\n\n    def test_hex_to_decimal_2(self):\n        self.assertEqual(21207, NumberConverter.hex_to_decimal('52d7'))\n\n    def test_hex_to_decimal_3(self):\n        self.assertEqual(84627, NumberConverter.hex_to_decimal('14a93'))\n\n    def test_hex_to_decimal_4(self):\n        self.assertEqual(170615, NumberConverter.hex_to_decimal('29a77'))\n\n    def test_hex_to_decimal_5(self):\n        self.assertEqual(342647, NumberConverter.hex_to_decimal('53a77'))\n\nclass NumberConvertTestMain(unittest.TestCase):\n    def test_main(self):\n        self.assertEqual('1010010110110111', NumberConverter.decimal_to_binary(42423))\n        self.assertEqual(42423, NumberConverter.binary_to_decimal('1010010110110111'))\n        self.assertEqual('122667', NumberConverter.decimal_to_octal(42423))\n        self.assertEqual('122667', NumberConverter.decimal_to_octal(42423))\n        self.assertEqual('a5b7', NumberConverter.decimal_to_hex(42423))\n        self.assertEqual(42423, NumberConverter.hex_to_decimal('a5b7'))"
+    },
+    {
+      "type": "pytest",
+      "name": "tests_pass",
+      "path": "test_solution.py"
+    }
+  ],
+  "budget": {
+    "max_steps": 20,
+    "max_tool_calls": 30,
+    "max_tokens": 100000,
+    "max_usd": 0.04
+  },
+  "initial_state": {
+    "source": "tasks/code-repair-116/initial"
+  },
+  "planner": {
+    "enabled": true,
+    "provider": "deepseek",
+    "model": "deepseek-v4-pro",
+    "base_url": "https://api.deepseek.com",
+    "api_key_env": "DEEPSEEK_API_KEY",
+    "temperature": 0.2,
+    "max_tokens": 100000,
+    "timeout_s": 120
+  }
+}

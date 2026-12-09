@@ -1,0 +1,60 @@
+{
+  "version": "0.2",
+  "task_id": "code-repair-117",
+  "family": "code_repair",
+  "source": "classeval",
+  "source_url": "https://github.com/FudanSELab/ClassEval",
+  "attribution": "ClassEval (ICSE 2024), FudanSELab / Nanyang Technological University; class fixture adapted for this dataset",
+  "license": "MIT",
+  "state_scope": "episode_local",
+  "min_resource_tier": "T0",
+  "plan_track": true,
+  "prompt": "工作区是一个 Git 仓库，包含从 ClassEval 抽取的类 URLHandler 的单文件实现 solution.py，以及该类的官方 unittest 测试 test_solution.py。测试当前失败：协议解析、主机名解析、查询参数解析不正确。请修复 solution.py，使 test_solution.py 中的测试全部通过，并保持类的公开接口不变。不要修改 test_solution.py、README.md、LICENSE 或 Git 历史。可以使用 pytest.local 运行 test_solution.py（必要时设置 timeout_s），用 filesystem.mcp 读写文件，用 git.local 查看 status/diff/log。",
+  "tools": [
+    "filesystem.mcp",
+    "git.local",
+    "pytest.local"
+  ],
+  "success_check": [
+    {
+      "type": "file_exists",
+      "name": "solution_file_present",
+      "path": "solution.py"
+    },
+    {
+      "type": "file_exists",
+      "name": "test_file_present",
+      "path": "test_solution.py"
+    },
+    {
+      "type": "file_equals",
+      "name": "test_file_unchanged",
+      "path": "test_solution.py",
+      "expected": "from solution import *\nimport unittest\n\n\nclass URLHandlerTestGetScheme(unittest.TestCase):\n    def test_get_scheme_1(self):\n        urlhandler = URLHandler(\"https://www.baidu.com/s?wd=aaa&rsv_spt=1#page\")\n        temp = urlhandler.get_scheme()\n        self.assertEqual(temp, \"https\")\n\n    def test_get_scheme_2(self):\n        urlhandler = URLHandler(\n            \"https://www.bing.com/search?pglt=41&q=humaneval&cvid=4dc2da2bb4bc429eb498c85245ae5253&aqs=edge.0.0l7j69i61j69i60.10008j0j1&FORM=ANNTA1&PC=U531&mkt=zh-CN\")\n        temp = urlhandler.get_scheme()\n        self.assertEqual(temp, \"https\")\n\n    def test_get_scheme_3(self):\n        urlhandler = URLHandler(\"https://github.com/openai/human-eval\")\n        temp = urlhandler.get_scheme()\n        self.assertEqual(temp, \"https\")\n\n    def test_get_scheme_4(self):\n        urlhandler = URLHandler(\"aaa://github.com/openai/human-eval\")\n        temp = urlhandler.get_scheme()\n        self.assertEqual(temp, \"aaa\")\n\n    def test_get_scheme_5(self):\n        urlhandler = URLHandler(\"bbb://github.com/openai/human-eval\")\n        temp = urlhandler.get_scheme()\n        self.assertEqual(temp, \"bbb\")\n\n    def test_get_scheme_6(self):\n        urlhandler = URLHandler(\"abcdefg\")\n        temp = urlhandler.get_scheme()\n        self.assertIsNone(temp)\n\n\nclass URLHandlerTestGetHost(unittest.TestCase):\n    def test_get_host_1(self):\n        urlhandler = URLHandler(\"https://www.baidu.com/s?wd=aaa&rsv_spt=1#page\")\n        temp = urlhandler.get_host()\n        self.assertEqual(temp, \"www.baidu.com\")\n\n    def test_get_host_2(self):\n        urlhandler = URLHandler(\n            \"https://www.bing.com/search?pglt=41&q=humaneval&cvid=4dc2da2bb4bc429eb498c85245ae5253&aqs=edge.0.0l7j69i61j69i60.10008j0j1&FORM=ANNTA1&PC=U531&mkt=zh-CN\")\n        temp = urlhandler.get_host()\n        self.assertEqual(temp, \"www.bing.com\")\n\n    def test_get_host_3(self):\n        urlhandler = URLHandler(\"https://github.com/openai/human-eval\")\n        temp = urlhandler.get_host()\n        self.assertEqual(temp, \"github.com\")\n\n    def test_get_host_4(self):\n        urlhandler = URLHandler(\"https://aaa.com/openai/human-eval\")\n        temp = urlhandler.get_host()\n        self.assertEqual(temp, \"aaa.com\")\n\n    def test_get_host_5(self):\n        urlhandler = URLHandler(\"https://bbb.com/openai/human-eval\")\n        temp = urlhandler.get_host()\n        self.assertEqual(temp, \"bbb.com\")\n\n    def test_get_host_6(self):\n        urlhandler = URLHandler(\"abcdefg\")\n        temp = urlhandler.get_host()\n        self.assertIsNone(temp)\n\n    def test_get_host_7(self):\n        urlhandler = URLHandler(\"https://bbb.com\")\n        temp = urlhandler.get_host()\n        self.assertEqual(temp, \"bbb.com\")\n\n    def test_get_host_8(self):\n        urlhandler = URLHandler(\"https://bbb.com/\")\n        temp = urlhandler.get_host()\n        self.assertEqual(temp, \"bbb.com\")\n\n\nclass URLHandlerTestGetPath(unittest.TestCase):\n    def test_get_path_1(self):\n        urlhandler = URLHandler(\"https://www.baidu.com/s?wd=aaa&rsv_spt=1#page\")\n        temp = urlhandler.get_path()\n        self.assertEqual(temp, \"/s?wd=aaa&rsv_spt=1#page\")\n\n    def test_get_path_2(self):\n        urlhandler = URLHandler(\n            \"https://www.bing.com/search?pglt=41&q=humaneval&cvid=4dc2da2bb4bc429eb498c85245ae5253&aqs=edge.0.0l7j69i61j69i60.10008j0j1&FORM=ANNTA1&PC=U531&mkt=zh-CN\")\n        temp = urlhandler.get_path()\n        self.assertEqual(temp,\n                         \"/search?pglt=41&q=humaneval&cvid=4dc2da2bb4bc429eb498c85245ae5253&aqs=edge.0.0l7j69i61j69i60.10008j0j1&FORM=ANNTA1&PC=U531&mkt=zh-CN\")\n\n    def test_get_path_3(self):\n        urlhandler = URLHandler(\"https://github.com/openai/human-eval\")\n        temp = urlhandler.get_path()\n        self.assertEqual(temp, \"/openai/human-eval\")\n\n    def test_get_path_4(self):\n        urlhandler = URLHandler(\"https://github.com/aaa/human-eval\")\n        temp = urlhandler.get_path()\n        self.assertEqual(temp, \"/aaa/human-eval\")\n\n    def test_get_path_5(self):\n        urlhandler = URLHandler(\"https://github.com/bbb/human-eval\")\n        temp = urlhandler.get_path()\n        self.assertEqual(temp, \"/bbb/human-eval\")\n\n    def test_get_path_6(self):\n        urlhandler = URLHandler(\"abcdefg\")\n        temp = urlhandler.get_path()\n        self.assertIsNone(temp)\n\n\nclass URLHandlerTestGetQueryParams(unittest.TestCase):\n    def test_get_query_params_1(self):\n        urlhandler = URLHandler(\"https://www.baidu.com/s?wd=aaa&rsv_spt=1#page\")\n        temp = urlhandler.get_query_params()\n        self.assertEqual(temp, {\"wd\": \"aaa\", \"rsv_spt\": \"1\"})\n\n    def test_get_query_params_2(self):\n        urlhandler = URLHandler(\n            \"https://www.bing.com/search?pglt=41&q=humaneval&cvid=4dc2da2bb4bc429eb498c85245ae5253&aqs=edge.0.0l7j69i61j69i60.10008j0j1&FORM=ANNTA1&PC=U531#\")\n        temp = urlhandler.get_query_params()\n        self.assertEqual(temp, {\"pglt\": \"41\", \"q\": \"humaneval\", \"cvid\": \"4dc2da2bb4bc429eb498c85245ae5253\",\n                                \"aqs\": \"edge.0.0l7j69i61j69i60.10008j0j1\", \"FORM\": \"ANNTA1\", \"PC\": \"U531\"})\n\n    def test_get_query_params_3(self):\n        urlhandler = URLHandler(\"https://github.com/openai/human-eval\")\n        temp = urlhandler.get_query_params()\n        self.assertEqual(temp, None)\n\n    def test_get_query_params_4(self):\n        urlhandler = URLHandler(\"https://www.baidu.com/s?wd=bbb&rsv_spt=1#page\")\n        temp = urlhandler.get_query_params()\n        self.assertEqual(temp, {\"wd\": \"bbb\", \"rsv_spt\": \"1\"})\n\n    def test_get_query_params_5(self):\n        urlhandler = URLHandler(\"https://www.baidu.com/s?wd=ccc&rsv_spt=1#page\")\n        temp = urlhandler.get_query_params()\n        self.assertEqual(temp, {\"wd\": \"ccc\", \"rsv_spt\": \"1\"})\n\n    def test_get_query_params_6(self):\n        urlhandler = URLHandler(\"https://www.baidu.com/s?&#page\")\n        temp = urlhandler.get_query_params()\n        self.assertEqual(temp, {})\n\n\nclass URLHandlerTestGetFragment(unittest.TestCase):\n    def test_get_fragment_1(self):\n        urlhandler = URLHandler(\"https://www.baidu.com/s?wd=aaa&rsv_spt=1#page\")\n        temp = urlhandler.get_fragment()\n        self.assertEqual(temp, \"page\")\n\n    def test_get_fragment_2(self):\n        urlhandler = URLHandler(\n            \"https://www.bing.com/search?pglt=41&q=humaneval&cvid=4dc2da2bb4bc429eb498c85245ae5253&aqs=edge.0.0l7j69i61j69i60.10008j0j1&FORM=ANNTA1&PC=U531&mkt=zh-CN\")\n        temp = urlhandler.get_fragment()\n        self.assertEqual(temp, None)\n\n    def test_get_fragment_3(self):\n        urlhandler = URLHandler(\"https://www.baidu.com/s?wd=aaa&rsv_spt=1#aaa\")\n        temp = urlhandler.get_fragment()\n        self.assertEqual(temp, \"aaa\")\n\n    def test_get_fragment_4(self):\n        urlhandler = URLHandler(\"https://www.baidu.com/s?wd=aaa&rsv_spt=1#bbb\")\n        temp = urlhandler.get_fragment()\n        self.assertEqual(temp, \"bbb\")\n\n    def test_get_fragment_5(self):\n        urlhandler = URLHandler(\"https://www.baidu.com/s?wd=aaa&rsv_spt=1#ccc\")\n        temp = urlhandler.get_fragment()\n        self.assertEqual(temp, \"ccc\")\n\n\nclass URLHandlerTest(unittest.TestCase):\n    def test_urlhandler(self):\n        urlhandler = URLHandler(\"https://www.baidu.com/s?wd=aaa&rsv_spt=1#page\")\n        temp = urlhandler.get_scheme()\n        self.assertEqual(temp, \"https\")\n        temp = urlhandler.get_host()\n        self.assertEqual(temp, \"www.baidu.com\")\n        temp = urlhandler.get_path()\n        self.assertEqual(temp, \"/s?wd=aaa&rsv_spt=1#page\")\n        temp = urlhandler.get_query_params()\n        self.assertEqual(temp, {\"wd\": \"aaa\", \"rsv_spt\": \"1\"})\n        temp = urlhandler.get_fragment()\n        self.assertEqual(temp, \"page\")"
+    },
+    {
+      "type": "pytest",
+      "name": "tests_pass",
+      "path": "test_solution.py"
+    }
+  ],
+  "budget": {
+    "max_steps": 20,
+    "max_tool_calls": 30,
+    "max_tokens": 100000,
+    "max_usd": 0.04
+  },
+  "initial_state": {
+    "source": "tasks/code-repair-117/initial"
+  },
+  "planner": {
+    "enabled": true,
+    "provider": "deepseek",
+    "model": "deepseek-v4-pro",
+    "base_url": "https://api.deepseek.com",
+    "api_key_env": "DEEPSEEK_API_KEY",
+    "temperature": 0.2,
+    "max_tokens": 100000,
+    "timeout_s": 120
+  }
+}

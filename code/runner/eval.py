@@ -113,7 +113,7 @@ class Evaluator:
 
         if kind == "pytest":
             return self._run_command(
-                [sys.executable, "-m", "pytest", str(target), "-q"],
+                [sys.executable, "-m", "pytest", "-p", "no:cacheprovider", str(target), "-q"],
                 check, name,
             )
 

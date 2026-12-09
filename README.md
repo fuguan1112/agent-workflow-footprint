@@ -5,8 +5,8 @@
 **Record not only what an LLM agent answered, but how it planned, what it executed, and what every node cost.**
 
 [![Python](https://img.shields.io/badge/python-3.12-blue.svg)](https://www.python.org/)
-[![Tests](https://img.shields.io/badge/tests-103%20passed-brightgreen.svg)](#quick-start)
-[![Tasks](https://img.shields.io/badge/tasks-3%20families%20%C3%97%203-9cf.svg)](#task-families)
+[![Tests](https://img.shields.io/badge/tests-105%20passed-brightgreen.svg)](#quick-start)
+[![Tasks](https://img.shields.io/badge/tasks-38-9cf.svg)](#task-families)
 [![Milestone](https://img.shields.io/badge/milestone-B1%20accepted-informational.svg)](#results)
 
 [Design (中文)](设计方案.md) · [Runner docs (中文)](code/README.md) · [Week-1 survey (中文)](notes/调研报告_第1周.md)
@@ -45,11 +45,15 @@ ticket service), and writes four artifacts that can be replayed and audited.
 | Family | Tasks | World | Tools exercised |
 |---|---|---|---|
 | Data reconciliation | `dr-001`, `data-reconciliation-002`, `-003` | SQLite ledgers + CSV exports | `sqlite`, `sqlite.local`, `sqlite.mcp`, `fs`, `filesystem.mcp` |
-| Code repair | `code-repair-001`, `-002`, `-003` | Small git repositories + pytest suites | `git.local`, `pytest.local`, `filesystem.mcp` |
-| Customer tickets | `customer-tickets-001`, `-002`, `-003` | HTTP ticket service + policy SQLite | `tickets.api`, `approval.local`, `sqlite.local` |
+| Code repair | 31 tasks: `-001`…`-003`, 10 QuixBugs, 18 ClassEval | Small git repositories + pytest suites | `git.local`, `pytest.local`, `filesystem.mcp` |
+| Customer tickets | 4 tasks: `customer-tickets-001`…`-004` | HTTP ticket service + policy SQLite | `tickets.api`, `approval.local`, `sqlite.local` |
 
 A fourth customer-tickets task (`customer-tickets-004`) targets a remote ticket
-endpoint; it is not part of the nine-task milestone.
+endpoint; it is not part of the nine-task milestone. The code-repair extension has
+two sources: ten QuixBugs-derived single-function repairs
+(`code-repair-004`, `-006`, `-008`, `-011`, `-014`, `-018`, `-021`, `-025`,
+`-029`, `-031`) and eighteen ClassEval class-level repairs (`code-repair-101`…`-118`,
+each breaking 2–3 methods of one class). Both retain the upstream MIT license.
 
 ## Architecture
 
@@ -87,7 +91,7 @@ Run one episode:
 .venv/Scripts/python.exe -m runner.cli run --episode episodes/customer-tickets-001-deepseek-02.yaml --force
 ```
 
-Run the test suite (103 tests):
+Run the test suite (105 tests):
 
 ```bash
 .venv/Scripts/python.exe -m unittest discover -s tests -v
@@ -148,9 +152,29 @@ workspace and all nine passed their checks.
 | Code repair | 3 | 3/3 pass | 1.0 |
 | Customer tickets | 3 | 3/3 pass | 1.0 |
 
-Plan-vs-execution alignment is reported as a **descriptive** metric: eight of the
-nine runs diverged from their plan while still passing the task, which is the
-phenomenon the dataset is designed to study.
+Plan-vs-execution alignment is reported as a **descriptive** metric. In the
+original nine-task batch, eight of nine runs diverged from their plan while
+still passing the task, which is the phenomenon the dataset is designed to
+study.
+
+The code-repair family has since grown to 31 tasks: 3 original repository
+tasks, 10 QuixBugs single-function repairs, and 18 ClassEval class-level
+repairs. Each task was run once from a fresh workspace. The family tally is
+30 pass and 1 fail:
+
+- 30 tasks (including the six ClassEval tasks 113–118) reached `eval.status=pass`
+  with `score=1.0`.
+- `code-repair-014-deepseek-01` (knapsack) failed with `score=0.8333`: 6 tests
+  failed, 3 passed, 1 skipped; the model left the incorrect DP condition in
+  place (`assert 284 == 309`, `python_testcases/test_knapsack.py:45`). This is
+  a model failure, not a broken fixture, and it was not rerun.
+- One provider-side `IncompleteRead` on task 103 produced no task result; that
+  task was run once more and passed. All other runs are single samples.
+- `code-repair-110-deepseek-01` is counted as a pass even though its run status
+  is `budget_exhausted`: the final workspace already satisfied every check.
+
+All 31 extended-family runs diverged from their plans; plan relation remains
+descriptive and does not change `eval.status` or `eval.score`.
 
 ## Reproducibility rules
 
@@ -184,15 +208,16 @@ phenomenon the dataset is designed to study.
 
 ## Roadmap
 
-- **B2** — grow each family to 30–50 tasks, add checker rules, failure
-  injection and parallel runs.
+- **B2** — grow data-reconciliation and customer-tickets to 30–50 tasks (code
+  repair already has 31), add checker rules, failure injection and parallel runs.
 - Public release: finalize the top-level license, add dataset cards and a
   citation block.
 
 ## License
 
-The task fixtures declare `CC-BY-4.0`. A top-level `LICENSE` file for the
-code will be added before external distribution.
+The synthetic task fixtures declare `CC-BY-4.0`; the QuixBugs- and
+ClassEval-derived fixtures retain the upstream MIT license. A top-level `LICENSE` file for the code
+will be added before external distribution.
 
 ## Contact
 

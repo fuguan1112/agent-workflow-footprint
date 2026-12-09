@@ -5,8 +5,8 @@
 **不只记录智能体答了什么，还记录它怎么计划、实际执行了什么、每个节点花了多少资源。**
 
 [![Python](https://img.shields.io/badge/python-3.12-blue.svg)](https://www.python.org/)
-[![测试](https://img.shields.io/badge/tests-103%20passed-brightgreen.svg)](#快速开始)
-[![任务](https://img.shields.io/badge/tasks-3%20%E6%97%8F%20%C3%97%203-9cf.svg)](#任务族)
+[![测试](https://img.shields.io/badge/tests-105%20passed-brightgreen.svg)](#快速开始)
+[![任务](https://img.shields.io/badge/tasks-38-9cf.svg)](#任务族)
 [![里程碑](https://img.shields.io/badge/milestone-B1%20accepted-informational.svg)](#结果)
 
 [English](README.md) · [设计方案](设计方案.md) · [运行器说明](code/README.md)
@@ -41,10 +41,14 @@
 | 任务族 | 题目 | 世界 | 使用的工具 |
 |---|---|---|---|
 | 数据核对 | `dr-001`、`data-reconciliation-002`、`-003` | SQLite 账本 + CSV 导出 | `sqlite`、`sqlite.local`、`sqlite.mcp`、`fs`、`filesystem.mcp` |
-| 代码修复 | `code-repair-001`、`-002`、`-003` | 小型 git 仓库 + pytest | `git.local`、`pytest.local`、`filesystem.mcp` |
-| 客服工单 | `customer-tickets-001`、`-002`、`-003` | HTTP 工单服务 + 策略库 | `tickets.api`、`approval.local`、`sqlite.local` |
+| 代码修复 | 31 题：`-001`…`-003`、10 条 QuixBugs、18 条 ClassEval | 小型 git 仓库 + pytest | `git.local`、`pytest.local`、`filesystem.mcp` |
+| 客服工单 | 4 题：`customer-tickets-001`…`-004` | HTTP 工单服务 + 策略库 | `tickets.api`、`approval.local`、`sqlite.local` |
 
-另有 `customer-tickets-004` 专测远端工单端点，不属于九题里程碑。
+另有 `customer-tickets-004` 专测远端工单端点，不属于九题里程碑。代码修复扩展题
+有两个来源：10 条 QuixBugs 衍生单函数修复题（`code-repair-004`、`-006`、`-008`、
+`-011`、`-014`、`-018`、`-021`、`-025`、`-029`、`-031`），以及 18 条 ClassEval
+类级修复题（`code-repair-101`…`-118`，每题破坏同一个类的 2–3 个方法）。两者都
+沿用上游 MIT 许可。
 
 ## 架构
 
@@ -68,7 +72,7 @@ python -m venv .venv
 .venv/Scripts/python.exe -m pip install -r requirements.txt
 copy .env.example .env        # 填 DEEPSEEK_API_KEY
 .venv/Scripts/python.exe -m runner.cli run --episode episodes/customer-tickets-001-deepseek-02.yaml --force
-.venv/Scripts/python.exe -m unittest discover -s tests -v          # 103 条
+.venv/Scripts/python.exe -m unittest discover -s tests -v          # 105 条
 .venv/Scripts/python.exe scripts/acceptance.py customer-tickets    # 按任务族验收
 ```
 
@@ -95,8 +99,23 @@ DAG 是计划模型生成的，不是手写图。`steps` 是节点，`depends_on
 | 代码修复 | 3 | 3/3 通过 | 1.0 |
 | 客服工单 | 3 | 3/3 通过 | 1.0 |
 
-计划与执行的一致度只作**描述性指标**：九次运行中八次计划发生偏离但任务仍通过，
+计划与执行的一致度只作**描述性指标**。原始九题批次中，九次运行有八次偏离计划但任务仍通过，
 这正是数据集要研究的现象。
+
+代码修复族已扩到 31 条：3 条原有仓库题、10 条 QuixBugs 单函数修复、18 条 ClassEval 类级多方法修复。
+每题从全新工作区跑一次，族结果为 30 条通过、1 条失败：
+
+- 30 条（含新增的 113–118）达到 `eval.status=pass`、`score=1.0`。
+- `code-repair-014-deepseek-01`（knapsack）失败，`score=0.8333`：6 条测试失败、
+  3 条通过、1 条跳过；模型没有改掉错误的动态规划条件
+  （`assert 284 == 309`，`python_testcases/test_knapsack.py:45`）。这是模型没修对，
+  不是夹具坏，没有重跑。
+- 103 遇到一次 provider 侧 `IncompleteRead`，没有产生任务结果；该题重跑一次并通过，
+  其余运行均为单次样本。
+- `code-repair-110-deepseek-01` 的运行状态是 `budget_exhausted`，但最终工作区已满足
+  全部检查，按通过计。
+
+31 条扩展族的运行计划均发生偏离；计划关系只作描述，不改变 `eval.status` 或 `eval.score`。
 
 ## 复现与测量规则
 
@@ -106,6 +125,7 @@ DAG 是计划模型生成的，不是手写图。`steps` 是节点，`depends_on
 - 本地裸机与云主机分开记：`measurement_location` 区分，云上资源字段为 `null`。
 - 工单服务有本地与远端两种模式；本地回环替身标 `network_path=local_loopback_twin`，
   不会冒充真实云端。
+- QuixBugs 与 ClassEval 衍生夹具沿用上游 MIT；合成夹具声明 CC-BY-4.0。
 
 ## 目录
 
@@ -124,7 +144,8 @@ DAG 是计划模型生成的，不是手写图。`steps` 是节点，`depends_on
 
 ## 下一步
 
-- **B2**：每个任务族扩到 30–50 条，加入检查器规则、失败注入与并行运行。
+- **B2**：数据核对与客服工单扩到 30–50 条（代码修复已有 31 条），加入检查器
+  规则、失败注入与并行运行。
 - 发布前补顶层许可证、数据卡与引用信息。
 
 ## 联系方式

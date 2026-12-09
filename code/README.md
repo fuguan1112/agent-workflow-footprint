@@ -57,6 +57,11 @@ cd code
 
 测试要在 `code/` 下跑：用例会用相对路径的 `tests/_tmp_*` 目录，换目录会找不到脚本。
 
+`code-repair-004`…`-031` 中保留了 10 条 QuixBugs 衍生单函数修复题（004、006、008、
+011、014、018、021、025、029、031）；另有 18 条 ClassEval（ICSE 2024）类级修复题
+`code-repair-101`…`-118`，每题破坏同一个类的 2–3 个方法。两类初始仓库都带 `.git`，
+测试当前失败，修复后通过，并沿用上游 MIT 许可。
+
 双机口径：`RUNNER_HOST_ID`（默认 `win-local`）和 `RUNNER_MEASUREMENT_LOCATION`（默认 `local_baremetal`）可覆盖
 episode 的 `host` 配置；在 AutoDL 上跑时设成 `cloud_vm`，资源字段记 `null`，不要和本地数据混在一起。
 `llm_call` 按逻辑请求计：429/5xx 的 HTTP 重试不单独记一条，重试耗时算在该请求的 `latency_ms` 里。
@@ -125,9 +130,9 @@ runs/fs-001-scripted-01/
 ```text
 code/
   runner/           # 编排器 / agent / tools / observe / eval
-  tasks/            # 任务合同 + 初始 workspace（三族九题，另有远端题）
+  tasks/            # 任务合同 + 初始 workspace（三族九题 + 10 条 QuixBugs + 18 条 ClassEval + 远端题）
   episodes/         # 运行配置（scripted / deepseek）+ 脚本化动作
-  tests/            # 冒烟、mocked OpenAI、工具、策略、服务生命周期、远端（103 条）
+  tests/            # 冒烟、mocked OpenAI、工具、策略、服务生命周期、远端（105 条）
   scripts/          # 按任务族验收、审计、DAG 查看
   .vscode/          # 解释器与编码设置
   requirements.txt

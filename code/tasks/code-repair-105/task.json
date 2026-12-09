@@ -1,0 +1,60 @@
+{
+  "version": "0.2",
+  "task_id": "code-repair-105",
+  "family": "code_repair",
+  "source": "classeval",
+  "source_url": "https://github.com/FudanSELab/ClassEval",
+  "attribution": "ClassEval (ICSE 2024), FudanSELab / Nanyang Technological University; class fixture adapted for this dataset",
+  "license": "MIT",
+  "state_scope": "episode_local",
+  "min_resource_tier": "T0",
+  "plan_track": true,
+  "prompt": "工作区是一个 Git 仓库，包含从 ClassEval 抽取的类 CamelCaseMap 的单文件实现 solution.py，以及该类的官方 unittest 测试 test_solution.py。测试当前失败：键名转换、长度统计、大小写转换不正确。请修复 solution.py，使 test_solution.py 中的测试全部通过，并保持类的公开接口不变。不要修改 test_solution.py、README.md、LICENSE 或 Git 历史。可以使用 pytest.local 运行 test_solution.py（必要时设置 timeout_s），用 filesystem.mcp 读写文件，用 git.local 查看 status/diff/log。",
+  "tools": [
+    "filesystem.mcp",
+    "git.local",
+    "pytest.local"
+  ],
+  "success_check": [
+    {
+      "type": "file_exists",
+      "name": "solution_file_present",
+      "path": "solution.py"
+    },
+    {
+      "type": "file_exists",
+      "name": "test_file_present",
+      "path": "test_solution.py"
+    },
+    {
+      "type": "file_equals",
+      "name": "test_file_unchanged",
+      "path": "test_solution.py",
+      "expected": "from solution import *\nimport unittest\n\n\nclass CamelCaseMapTestGetitem(unittest.TestCase):\n    def test_getitem_1(self):\n        camelize_map = CamelCaseMap()\n        camelize_map['first_name'] = 'John'\n        self.assertEqual(camelize_map.__getitem__('first_name'), 'John')\n\n    def test_getitem_2(self):\n        camelize_map = CamelCaseMap()\n        camelize_map['last_name'] = 'Doe'\n        self.assertEqual(camelize_map.__getitem__('last_name'), 'Doe')\n\n    def test_getitem_3(self):\n        camelize_map = CamelCaseMap()\n        camelize_map['age'] = 30\n        self.assertEqual(camelize_map.__getitem__('age'), 30)\n\n    def test_getitem_4(self):\n        camelize_map = CamelCaseMap()\n        camelize_map['first_name'] = 'John'\n        self.assertEqual(camelize_map.__getitem__('first_Name'), 'John')\n\n    def test_getitem_5(self):\n        camelize_map = CamelCaseMap()\n        camelize_map['first_name'] = 'John'\n        self.assertEqual(camelize_map.__getitem__('firstName'), 'John')\n\n\nclass CamelCaseMapTestSetitem(unittest.TestCase):\n    def test_setitem_1(self):\n        camelize_map = CamelCaseMap()\n        camelize_map['first_name'] = 'John'\n        camelize_map.__setitem__('first_name', 'newname')\n        self.assertEqual(camelize_map['first_name'], 'newname')\n\n    def test_setitem_2(self):\n        camelize_map = CamelCaseMap()\n        camelize_map['first_name'] = 'John'\n        camelize_map.__setitem__('first_name', 'John')\n        self.assertEqual(camelize_map['first_name'], 'John')\n\n    def test_setitem_3(self):\n        camelize_map = CamelCaseMap()\n        camelize_map['first_name'] = 'John'\n        camelize_map.__setitem__('first_Name', 'newname')\n        self.assertEqual(camelize_map['first_name'], 'newname')\n\n    def test_setitem_4(self):\n        camelize_map = CamelCaseMap()\n        camelize_map['first_name'] = 'John'\n        camelize_map.__setitem__('firstName', 'newname')\n        self.assertEqual(camelize_map['first_name'], 'newname')\n\n    def test_setitem_5(self):\n        camelize_map = CamelCaseMap()\n        camelize_map['first_name'] = 'John'\n        camelize_map.__setitem__('first_name', '')\n        self.assertEqual(camelize_map['first_name'], '')\n\n\nclass CamelCaseMapTestDelitem(unittest.TestCase):\n    def test_delitem_1(self):\n        camelize_map = CamelCaseMap()\n        camelize_map['first_name'] = 'John'\n        camelize_map['last_name'] = 'Doe'\n        camelize_map.__delitem__('first_name')\n        self.assertEqual(camelize_map['last_name'], 'Doe')\n\n    def test_delitem_2(self):\n        camelize_map = CamelCaseMap()\n        camelize_map['first_name'] = 'John'\n        camelize_map.__delitem__('first_name')\n        self.assertEqual('first_name' in camelize_map, False)\n\n    def test_delitem_3(self):\n        camelize_map = CamelCaseMap()\n        camelize_map['first_name'] = 'John'\n        camelize_map.__delitem__('first_Name')\n        self.assertEqual('first_name' in camelize_map, False)\n\n    def test_delitem_4(self):\n        camelize_map = CamelCaseMap()\n        camelize_map['first_name'] = 'John'\n        camelize_map.__delitem__('firstName')\n        self.assertEqual('first_name' in camelize_map, False)\n\n    def test_delitem_5(self):\n        camelize_map = CamelCaseMap()\n        camelize_map['first_name'] = ''\n        camelize_map.__delitem__('first_name')\n        self.assertEqual('first_name' in camelize_map, False)\n\n\nclass CamelCaseMapTestIter(unittest.TestCase):\n    def test_iter_1(self):\n        camelize_map = CamelCaseMap()\n        camelize_map['first_name'] = 'John'\n        camelize_map['last_name'] = 'Doe'\n        camelize_map['age'] = 30\n        lst = ['firstName', 'lastName', 'age']\n        iter = camelize_map.__iter__()\n        i = 0\n        for key in iter:\n            self.assertEqual(key, lst[i])\n            i += 1\n\n    def test_iter_2(self):\n        camelize_map = CamelCaseMap()\n        camelize_map['firstname'] = 'John'\n        camelize_map['lastname'] = 'Doe'\n        camelize_map['age'] = 30\n        lst = ['firstname', 'lastname', 'age']\n        iter = camelize_map.__iter__()\n        i = 0\n        for key in iter:\n            self.assertEqual(key, lst[i])\n            i += 1\n\n    def test_iter_3(self):\n        camelize_map = CamelCaseMap()\n        camelize_map['first_Name'] = 'John'\n        camelize_map['last_Name'] = 'Doe'\n        camelize_map['age'] = 30\n        lst = ['firstName', 'lastName', 'age']\n        iter = camelize_map.__iter__()\n        i = 0\n        for key in iter:\n            self.assertEqual(key, lst[i])\n            i += 1\n\n    def test_iter_4(self):\n        camelize_map = CamelCaseMap()\n        camelize_map['first_Name'] = 'John'\n        camelize_map['last_Name'] = 'Doe'\n        lst = ['firstName', 'lastName']\n        iter = camelize_map.__iter__()\n        i = 0\n        for key in iter:\n            self.assertEqual(key, lst[i])\n            i += 1\n\n    def test_iter_5(self):\n        camelize_map = CamelCaseMap()\n        camelize_map['first_Name'] = 'John'\n        lst = ['firstName']\n        iter = camelize_map.__iter__()\n        i = 0\n        for key in iter:\n            self.assertEqual(key, lst[i])\n            i += 1\n\n\nclass CamelCaseMapTestLen(unittest.TestCase):\n    def test_len_1(self):\n        camelize_map = CamelCaseMap()\n        camelize_map['first_name'] = 'John'\n        self.assertEqual(camelize_map.__len__(), 1)\n\n    def test_len_2(self):\n        camelize_map = CamelCaseMap()\n        camelize_map['last_name'] = 'Doe'\n        self.assertEqual(camelize_map.__len__(), 1)\n\n    def test_len_3(self):\n        camelize_map = CamelCaseMap()\n        camelize_map['age'] = 30\n        self.assertEqual(camelize_map.__len__(), 1)\n\n    def test_len_4(self):\n        camelize_map = CamelCaseMap()\n        camelize_map['first_name'] = 'John'\n        camelize_map['last_Name'] = 'Doe'\n        camelize_map['age'] = 30\n        self.assertEqual(camelize_map.__len__(), 3)\n\n    def test_len_5(self):\n        camelize_map = CamelCaseMap()\n        self.assertEqual(camelize_map.__len__(), 0)\n\n\nclass CamelCaseMapTestConvertKey(unittest.TestCase):\n    def test_convert_key_1(self):\n        camelize_map = CamelCaseMap()\n        self.assertEqual(camelize_map._convert_key('aaa_bbb'), 'aaaBbb')\n\n    def test_convert_key_2(self):\n        camelize_map = CamelCaseMap()\n        self.assertEqual(camelize_map._convert_key('first_name'), 'firstName')\n\n    def test_convert_key_3(self):\n        camelize_map = CamelCaseMap()\n        self.assertEqual(camelize_map._convert_key('last_name'), 'lastName')\n\n    def test_convert_key_4(self):\n        camelize_map = CamelCaseMap()\n        self.assertEqual(camelize_map._convert_key('ccc_ddd'), 'cccDdd')\n\n    def test_convert_key_5(self):\n        camelize_map = CamelCaseMap()\n        self.assertEqual(camelize_map._convert_key('eee_fff'), 'eeeFff')\n\n    def test_convert_key_6(self):\n        camelize_map = CamelCaseMap()\n        self.assertEqual(camelize_map._convert_key(1234), 1234)\n\n\nclass CamelCaseMapTestToCamelCase(unittest.TestCase):\n    def test_to_camel_case_1(self):\n        self.assertEqual(CamelCaseMap._to_camel_case('aaa_bbb'), 'aaaBbb')\n\n    def test_to_camel_case_2(self):\n        self.assertEqual(CamelCaseMap._to_camel_case('first_name'), 'firstName')\n\n    def test_to_camel_case_3(self):\n        self.assertEqual(CamelCaseMap._to_camel_case('last_name'), 'lastName')\n\n    def test_to_camel_case_4(self):\n        self.assertEqual(CamelCaseMap._to_camel_case('ccc_ddd'), 'cccDdd')\n\n    def test_to_camel_case_5(self):\n        self.assertEqual(CamelCaseMap._to_camel_case('eee_fff'), 'eeeFff')\n\n\nclass CamelCaseMapTest(unittest.TestCase):\n    def test_CamelCaseMap(self):\n        camelize_map = CamelCaseMap()\n        camelize_map['first_name'] = 'John'\n        self.assertEqual(camelize_map.__getitem__('first_name'), 'John')\n\n        camelize_map = CamelCaseMap()\n        camelize_map['first_name'] = 'John'\n        camelize_map.__setitem__('first_name', 'newname')\n        self.assertEqual(camelize_map['first_name'], 'newname')"
+    },
+    {
+      "type": "pytest",
+      "name": "tests_pass",
+      "path": "test_solution.py"
+    }
+  ],
+  "budget": {
+    "max_steps": 20,
+    "max_tool_calls": 30,
+    "max_tokens": 100000,
+    "max_usd": 0.04
+  },
+  "initial_state": {
+    "source": "tasks/code-repair-105/initial"
+  },
+  "planner": {
+    "enabled": true,
+    "provider": "deepseek",
+    "model": "deepseek-v4-pro",
+    "base_url": "https://api.deepseek.com",
+    "api_key_env": "DEEPSEEK_API_KEY",
+    "temperature": 0.2,
+    "max_tokens": 100000,
+    "timeout_s": 120
+  }
+}

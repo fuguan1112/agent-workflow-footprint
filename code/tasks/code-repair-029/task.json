@@ -1,0 +1,73 @@
+{
+  "version": "0.2",
+  "task_id": "code-repair-029",
+  "family": "code_repair",
+  "source": "quixbugs",
+  "source_url": "https://github.com/jkoppel/QuixBugs",
+  "attribution": "QuixBugs (MIT), James Koppel; fixture adapted for this dataset",
+  "license": "MIT",
+  "state_scope": "episode_local",
+  "min_resource_tier": "T0",
+  "plan_track": true,
+  "prompt": "工作区是一个 Git 仓库，包含 QuixBugs 的一个 Python 程序 python_programs/shunting_yard.py 和它的官方测试 python_testcases/test_shunting_yard.py。测试当前失败：部分输入会得到错误结果，个别输入还可能让测试长时间不结束。请修复 python_programs/shunting_yard.py，使 python_testcases 中的测试全部通过。不要修改测试文件、json_testcases、conftest.py 或 Git 历史。可以使用 pytest.local 运行 python_testcases（必要时设置 timeout_s），用 filesystem.mcp 读写文件，用 git.local 查看 status/diff/log。",
+  "tools": [
+    "filesystem.mcp",
+    "git.local",
+    "pytest.local"
+  ],
+  "success_check": [
+    {
+      "type": "file_exists",
+      "name": "test_file_present",
+      "path": "python_testcases/test_shunting_yard.py"
+    },
+    {
+      "type": "file_equals",
+      "name": "test_file_unchanged",
+      "path": "python_testcases/test_shunting_yard.py",
+      "expected": "import pytest\nfrom load_testdata import load_json_testcases\n\nif pytest.use_correct:\n    from correct_python_programs.shunting_yard import shunting_yard\nelse:\n    from python_programs.shunting_yard import shunting_yard\n\n\ntestdata = load_json_testcases(shunting_yard.__name__)\n\n\n@pytest.mark.parametrize(\"input_data,expected\", testdata)\ndef test_shunting_yard(input_data, expected):\n    assert shunting_yard(*input_data) == expected\n"
+    },
+    {
+      "type": "file_equals",
+      "name": "test_data_unchanged",
+      "path": "json_testcases/shunting_yard.json",
+      "expected": "[[[]], []]\n[[[30]], [30]]\n[[[10, \"-\", 5, \"-\", 2]], [10, 5, \"-\", 2, \"-\"]]\n[[[34, \"-\", 12, \"/\", 5]], [34, 12, 5, \"/\", \"-\"]]\n[[[4, \"+\", 9, \"*\", 9, \"-\", 10, \"+\", 13]], [4, 9, 9, \"*\", \"+\", 10, \"-\", 13, \"+\"]]\n[[[7, \"*\", 43, \"-\", 7, \"+\", 13, \"/\", 7]], [7, 43, \"*\", 7, \"-\", 13, 7, \"/\", \"+\"]]\n"
+    },
+    {
+      "type": "file_equals",
+      "name": "conftest_unchanged",
+      "path": "conftest.py",
+      "expected": "import pytest\n\n\ndef pytest_addoption(parser):\n    parser.addoption(\n        \"--correct\", action=\"store_true\", help=\"run tests on the correct version\"\n    )\n    parser.addoption(\"--runslow\", action=\"store_true\", help=\"run slow tests\")\n\n\ndef pytest_configure(config):\n    pytest.use_correct = config.getoption(\"--correct\")\n    pytest.run_slow = config.getoption(\"--runslow\")\n"
+    },
+    {
+      "type": "file_equals",
+      "name": "loader_unchanged",
+      "path": "python_testcases/load_testdata.py",
+      "expected": "import json\nfrom pathlib import Path\n\n\ndef load_json_testcases(algorithm):\n\n    quixbugs_root = Path(__file__).parent / \"..\"\n    testdata_path = quixbugs_root / f\"json_testcases/{algorithm}.json\"\n    with open(testdata_path) as data_file:\n        testdata = [json.loads(line) for line in data_file]\n\n    return testdata\n"
+    },
+    {
+      "type": "pytest",
+      "name": "tests_pass",
+      "path": "python_testcases"
+    }
+  ],
+  "budget": {
+    "max_steps": 20,
+    "max_tool_calls": 25,
+    "max_tokens": 100000,
+    "max_usd": 0.03
+  },
+  "initial_state": {
+    "source": "tasks/code-repair-029/initial"
+  },
+  "planner": {
+    "enabled": true,
+    "provider": "deepseek",
+    "model": "deepseek-v4-pro",
+    "base_url": "https://api.deepseek.com",
+    "api_key_env": "DEEPSEEK_API_KEY",
+    "temperature": 0.2,
+    "max_tokens": 100000,
+    "timeout_s": 120
+  }
+}

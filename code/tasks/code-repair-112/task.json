@@ -1,0 +1,60 @@
+{
+  "version": "0.2",
+  "task_id": "code-repair-112",
+  "family": "code_repair",
+  "source": "classeval",
+  "source_url": "https://github.com/FudanSELab/ClassEval",
+  "attribution": "ClassEval (ICSE 2024), FudanSELab / Nanyang Technological University; class fixture adapted for this dataset",
+  "license": "MIT",
+  "state_scope": "episode_local",
+  "min_resource_tier": "T0",
+  "plan_track": true,
+  "prompt": "工作区是一个 Git 仓库，包含从 ClassEval 抽取的类 MetricsCalculator 的单文件实现 solution.py，以及该类的官方 unittest 测试 test_solution.py。测试当前失败：混淆矩阵更新、精确率、准确率不正确。请修复 solution.py，使 test_solution.py 中的测试全部通过，并保持类的公开接口不变。不要修改 test_solution.py、README.md、LICENSE 或 Git 历史。可以使用 pytest.local 运行 test_solution.py（必要时设置 timeout_s），用 filesystem.mcp 读写文件，用 git.local 查看 status/diff/log。",
+  "tools": [
+    "filesystem.mcp",
+    "git.local",
+    "pytest.local"
+  ],
+  "success_check": [
+    {
+      "type": "file_exists",
+      "name": "solution_file_present",
+      "path": "solution.py"
+    },
+    {
+      "type": "file_exists",
+      "name": "test_file_present",
+      "path": "test_solution.py"
+    },
+    {
+      "type": "file_equals",
+      "name": "test_file_unchanged",
+      "path": "test_solution.py",
+      "expected": "from solution import *\nimport unittest\n\n\nclass MetricsCalculatorTestUpdate(unittest.TestCase):\n    def test_update_1(self):\n        mc = MetricsCalculator()\n        self.assertEqual((mc.true_positives, mc.false_positives, mc.false_negatives, mc.true_negatives), (0, 0, 0, 0))\n        mc.update([1, 1, 0, 0], [1, 0, 0, 1])\n        self.assertEqual((mc.true_positives, mc.false_positives, mc.false_negatives, mc.true_negatives), (1, 1, 1, 1))\n\n    def test_update_2(self):\n        mc = MetricsCalculator()\n        self.assertEqual((mc.true_positives, mc.false_positives, mc.false_negatives, mc.true_negatives), (0, 0, 0, 0))\n        mc.update([1, 1, 1, 0], [1, 0, 0, 1])\n        self.assertEqual((mc.true_positives, mc.false_positives, mc.false_negatives, mc.true_negatives), (1, 2, 1, 0))\n\n    def test_update_3(self):\n        mc = MetricsCalculator()\n        self.assertEqual((mc.true_positives, mc.false_positives, mc.false_negatives, mc.true_negatives), (0, 0, 0, 0))\n        mc.update([1, 1, 0, 1], [1, 0, 0, 1])\n        self.assertEqual((mc.true_positives, mc.false_positives, mc.false_negatives, mc.true_negatives), (2, 1, 0, 1))\n\n    def test_update_4(self):\n        mc = MetricsCalculator()\n        self.assertEqual((mc.true_positives, mc.false_positives, mc.false_negatives, mc.true_negatives), (0, 0, 0, 0))\n        mc.update([1, 1, 0, 0], [1, 1, 0, 1])\n        self.assertEqual((mc.true_positives, mc.false_positives, mc.false_negatives, mc.true_negatives), (2, 0, 1, 1))\n\n    def test_update_5(self):\n        mc = MetricsCalculator()\n        self.assertEqual((mc.true_positives, mc.false_positives, mc.false_negatives, mc.true_negatives), (0, 0, 0, 0))\n        mc.update([1, 1, 0, 0], [1, 0, 1, 1])\n        self.assertEqual((mc.true_positives, mc.false_positives, mc.false_negatives, mc.true_negatives), (1, 1, 2, 0))\n\n\nclass MetricsCalculatorTestPrecision(unittest.TestCase):\n    def test_precision_1(self):\n        mc = MetricsCalculator()\n        temp = mc.precision([1, 1, 0, 0], [1, 0, 0, 1])\n        self.assertEqual(temp, 0.5)\n\n    def test_precision_2(self):\n        mc = MetricsCalculator()\n        temp = mc.precision([1, 1, 1, 0], [1, 0, 0, 1])\n        self.assertAlmostEqual(temp, 0.3333333333333333)\n\n    def test_precision_3(self):\n        mc = MetricsCalculator()\n        temp = mc.precision([1, 1, 0, 1], [1, 0, 0, 1])\n        self.assertAlmostEqual(temp, 0.6666666666666666)\n\n    def test_precision_4(self):\n        mc = MetricsCalculator()\n        temp = mc.precision([1, 1, 0, 0], [1, 1, 0, 1])\n        self.assertAlmostEqual(temp, 1.0)\n\n    def test_precision_5(self):\n        mc = MetricsCalculator()\n        temp = mc.precision([1, 1, 0, 0], [1, 0, 1, 1])\n        self.assertAlmostEqual(temp, 0.5)\n\n    def test_precision_6(self):\n        mc = MetricsCalculator()\n        temp = mc.precision([0, 0, 0, 0], [1, 0, 1, 1])\n        self.assertAlmostEqual(temp, 0.0)\n\n\nclass MetricsCalculatorTestRecall(unittest.TestCase):\n    def test_recall_1(self):\n        mc = MetricsCalculator()\n        temp = mc.recall([1, 1, 0, 0], [1, 0, 0, 1])\n        self.assertEqual(temp, 0.5)\n\n    def test_recall_2(self):\n        mc = MetricsCalculator()\n        temp = mc.recall([1, 1, 1, 0], [1, 0, 0, 1])\n        self.assertEqual(temp, 0.5)\n\n    def test_recall_3(self):\n        mc = MetricsCalculator()\n        temp = mc.recall([1, 1, 0, 1], [1, 0, 0, 1])\n        self.assertEqual(temp, 1.0)\n\n    def test_recall_4(self):\n        mc = MetricsCalculator()\n        temp = mc.recall([1, 1, 0, 0], [1, 1, 0, 1])\n        self.assertAlmostEqual(temp, 0.6666666666666666)\n\n    def test_recall_5(self):\n        mc = MetricsCalculator()\n        temp = mc.recall([1, 1, 0, 0], [1, 0, 1, 1])\n        self.assertAlmostEqual(temp, 0.3333333333333333)\n\n    def test_recall_6(self):\n        mc = MetricsCalculator()\n        temp = mc.recall([1, 1, 0, 0], [0, 0, 0, 0])\n        self.assertEqual(temp, 0.0)\n\n\nclass MetricsCalculatorTestF1Score(unittest.TestCase):\n    def test_f1_score_1(self):\n        mc = MetricsCalculator()\n        temp = mc.f1_score([1, 1, 0, 0], [1, 0, 0, 1])\n        self.assertEqual(temp, 0.5)\n\n    def test_f1_score_2(self):\n        mc = MetricsCalculator()\n        temp = mc.f1_score([1, 1, 1, 0], [1, 0, 0, 1])\n        self.assertEqual(temp, 0.4)\n\n    def test_f1_score_3(self):\n        mc = MetricsCalculator()\n        temp = mc.f1_score([1, 1, 0, 1], [1, 0, 0, 1])\n        self.assertEqual(temp, 0.8)\n\n    def test_f1_score_4(self):\n        mc = MetricsCalculator()\n        temp = mc.f1_score([1, 1, 0, 0], [1, 1, 0, 1])\n        self.assertEqual(temp, 0.8)\n\n    def test_f1_score_5(self):\n        mc = MetricsCalculator()\n        temp = mc.f1_score([1, 1, 0, 0], [1, 0, 1, 1])\n        self.assertEqual(temp, 0.4)\n\n    def test_f1_score_6(self):\n        mc = MetricsCalculator()\n        temp = mc.f1_score([0, 0, 0, 0], [0, 0, 0, 0])\n        self.assertEqual(temp, 0.0)\n\n\nclass MetricsCalculatorTestAccuracy(unittest.TestCase):\n    def test_accuracy_1(self):\n        mc = MetricsCalculator()\n        temp = mc.accuracy([1, 1, 0, 0], [1, 0, 0, 1])\n        self.assertEqual(temp, 0.5)\n\n    def test_accuracy_2(self):\n        mc = MetricsCalculator()\n        temp = mc.accuracy([1, 1, 2, 0], [1, 0, 0, 1])\n        self.assertAlmostEqual(temp, 0.3333333333333333)\n\n    def test_accuracy_3(self):\n        mc = MetricsCalculator()\n        temp = mc.accuracy([1, 1, 0, 1], [1, 0, 0, 1])\n        self.assertEqual(temp, 0.75)\n\n    def test_accuracy_4(self):\n        mc = MetricsCalculator()\n        temp = mc.accuracy([1, 1, 0, 0], [1, 1, 0, 1])\n        self.assertEqual(temp, 0.75)\n\n    def test_accuracy_5(self):\n        mc = MetricsCalculator()\n        temp = mc.accuracy([1, 1, 0, 0], [1, 0, 1, 1])\n        self.assertEqual(temp, 0.25)\n\n    def test_accuracy_6(self):\n        mc = MetricsCalculator()\n        temp = mc.accuracy([], [])\n        self.assertEqual(temp, 0.0)\n\n\nclass MetricsCalculatorTest(unittest.TestCase):\n    def test_metricscalculator(self):\n        mc = MetricsCalculator()\n        self.assertEqual((mc.true_positives, mc.false_positives, mc.false_negatives, mc.true_negatives), (0, 0, 0, 0))\n        mc.update([1, 1, 0, 0], [1, 0, 0, 1])\n        self.assertEqual((mc.true_positives, mc.false_positives, mc.false_negatives, mc.true_negatives), (1, 1, 1, 1))\n        temp = mc.precision([1, 1, 0, 0], [1, 0, 0, 1])\n        self.assertEqual(temp, 0.5)\n        temp = mc.recall([1, 1, 0, 0], [1, 0, 0, 1])\n        self.assertEqual(temp, 0.5)\n        temp = mc.f1_score([1, 1, 0, 0], [1, 0, 0, 1])\n        self.assertEqual(temp, 0.5)\n        temp = mc.accuracy([1, 1, 0, 0], [1, 0, 0, 1])\n        self.assertEqual(temp, 0.5)"
+    },
+    {
+      "type": "pytest",
+      "name": "tests_pass",
+      "path": "test_solution.py"
+    }
+  ],
+  "budget": {
+    "max_steps": 20,
+    "max_tool_calls": 30,
+    "max_tokens": 100000,
+    "max_usd": 0.04
+  },
+  "initial_state": {
+    "source": "tasks/code-repair-112/initial"
+  },
+  "planner": {
+    "enabled": true,
+    "provider": "deepseek",
+    "model": "deepseek-v4-pro",
+    "base_url": "https://api.deepseek.com",
+    "api_key_env": "DEEPSEEK_API_KEY",
+    "temperature": 0.2,
+    "max_tokens": 100000,
+    "timeout_s": 120
+  }
+}

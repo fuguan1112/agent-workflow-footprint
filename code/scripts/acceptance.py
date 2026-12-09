@@ -36,7 +36,18 @@ FAMILIES = {
         "code-repair-001-deepseek-02",
         "code-repair-002-deepseek-01",
         "code-repair-003-deepseek-02",
-    ],
+        "code-repair-004-deepseek-01",
+        "code-repair-006-deepseek-01",
+        "code-repair-008-deepseek-01",
+        "code-repair-011-deepseek-01",
+        "code-repair-014-deepseek-01",
+        "code-repair-018-deepseek-01",
+        "code-repair-021-deepseek-01",
+        "code-repair-025-deepseek-01",
+        "code-repair-029-deepseek-01",
+        "code-repair-031-deepseek-01",
+    ]
+    + [f"code-repair-{number:03d}-deepseek-01" for number in range(101, 119)],
     "customer-tickets": [
         "customer-tickets-001-deepseek-02",
         "customer-tickets-002-deepseek-02",
@@ -54,6 +65,35 @@ CODE_TASK_FILES = {
     ],
     "code-repair-003": ["parser.py", "tests/test_parser.py"],
 }
+QUIXBUGS_FILES = {
+    "code-repair-004": "bitcount",
+    "code-repair-006": "find_first_in_sorted",
+    "code-repair-008": "flatten",
+    "code-repair-011": "hanoi",
+    "code-repair-014": "knapsack",
+    "code-repair-018": "lis",
+    "code-repair-021": "mergesort",
+    "code-repair-025": "possible_change",
+    "code-repair-029": "shunting_yard",
+    "code-repair-031": "sqrt",
+}
+CLASSEVAL_FILES = {
+    f"code-repair-{number:03d}": ["solution.py", "test_solution.py"]
+    for number in range(101, 119)
+}
+CODE_TASK_FILES.update(
+    {
+        task_id: [
+            f"python_programs/{name}.py",
+            f"python_testcases/test_{name}.py",
+            f"json_testcases/{name}.json",
+            "conftest.py",
+            "python_testcases/load_testdata.py",
+        ]
+        for task_id, name in QUIXBUGS_FILES.items()
+    }
+)
+CODE_TASK_FILES.update(CLASSEVAL_FILES)
 
 
 def utc_now() -> str:

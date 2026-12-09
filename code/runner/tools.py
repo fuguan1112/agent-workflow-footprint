@@ -1154,7 +1154,7 @@ class PytestAdapter(ToolAdapter):
         exit_code: int | None
         try:
             proc = subprocess.run(
-                [sys.executable, "-m", "pytest", str(target), "-q"],
+                [sys.executable, "-m", "pytest", "-p", "no:cacheprovider", str(target), "-q"],
                 cwd=str(self.workspace),
                 capture_output=True,
                 text=True,
