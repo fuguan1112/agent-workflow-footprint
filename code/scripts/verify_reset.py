@@ -10,6 +10,7 @@ CODE_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(CODE_ROOT / "scripts"))
 sys.path.insert(0, str(CODE_ROOT))
 import acceptance  # noqa: E402
+from run_layout import resolve_run_dir  # noqa: E402
 from runner.orchestrator import _copy_initial  # noqa: E402
 from runner.tools import ToolRuntime, build_registry  # noqa: E402
 
@@ -40,7 +41,7 @@ def main() -> int:
         task_path = CODE_ROOT / entry["task_path"]
         task = json.loads(task_path.read_text(encoding="utf-8"))
         initial = task_path.parent / "initial"
-        canonical = CODE_ROOT / "runs" / episode_id / "workspace"
+        canonical = resolve_run_dir(CODE_ROOT / "runs", episode_id) / "workspace"
         dirty = BASE / task_id / "dirty"
         clean = BASE / task_id / "clean"
         dirty.parent.mkdir(parents=True, exist_ok=True)

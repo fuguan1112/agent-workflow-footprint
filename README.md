@@ -5,7 +5,7 @@
 **Record not only what an LLM agent answered, but how it planned, what it executed, and what every node cost.**
 
 [![Python](https://img.shields.io/badge/python-3.12-blue.svg)](https://www.python.org/)
-[![Tests](https://img.shields.io/badge/tests-105%20passed-brightgreen.svg)](#quick-start)
+[![Tests](https://img.shields.io/badge/tests-123%20passed-brightgreen.svg)](#quick-start)
 [![Tasks](https://img.shields.io/badge/tasks-38-9cf.svg)](#task-families)
 [![Milestone](https://img.shields.io/badge/milestone-B1%20accepted-informational.svg)](#results)
 
@@ -91,7 +91,7 @@ Run one episode:
 .venv/Scripts/python.exe -m runner.cli run --episode episodes/customer-tickets-001-deepseek-02.yaml --force
 ```
 
-Run the test suite (105 tests):
+Run the test suite (123 tests):
 
 ```bash
 .venv/Scripts/python.exe -m unittest discover -s tests -v
@@ -115,7 +115,7 @@ Outputs go to `code/runs/<family>/<episode>/` and contain `workspace/`,
 | `plan.json` | planner model | DAG: `steps` (nodes) and `edges` / `depends_on` |
 | `trace.jsonl` | orchestrator | Append-only event log; the source of truth for what ran |
 | `eval.json` | evaluator | Per-check results, pass/fail, score |
-| `run_meta.json` | orchestrator | Host, limits, cost, token usage, tool versions, workspace digests |
+| `run_meta.json` | orchestrator | Host, limits, cost, token usage, tool versions, workspace digests, network RTT stats, git commit provenance |
 
 ## Reading the task DAG
 
@@ -215,9 +215,10 @@ descriptive and does not change `eval.status` or `eval.score`.
 
 ## License
 
-The synthetic task fixtures declare `CC-BY-4.0`; the QuixBugs- and
-ClassEval-derived fixtures retain the upstream MIT license. A top-level `LICENSE` file for the code
-will be added before external distribution.
+The runner code and documentation are released under the MIT License (see [LICENSE](LICENSE)).
+The synthetic task fixtures declare `CC-BY-4.0`; the QuixBugs- and ClassEval-derived fixtures
+retain the upstream MIT license. See [DATA_CARD.md](DATA_CARD.md) for scope, provenance and
+known limitations.
 
 ## Contact
 

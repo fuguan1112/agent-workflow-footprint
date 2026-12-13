@@ -5,7 +5,7 @@
 **不只记录智能体答了什么，还记录它怎么计划、实际执行了什么、每个节点花了多少资源。**
 
 [![Python](https://img.shields.io/badge/python-3.12-blue.svg)](https://www.python.org/)
-[![测试](https://img.shields.io/badge/tests-105%20passed-brightgreen.svg)](#快速开始)
+[![测试](https://img.shields.io/badge/tests-123%20passed-brightgreen.svg)](#快速开始)
 [![任务](https://img.shields.io/badge/tasks-38-9cf.svg)](#任务族)
 [![里程碑](https://img.shields.io/badge/milestone-B1%20accepted-informational.svg)](#结果)
 
@@ -72,7 +72,7 @@ python -m venv .venv
 .venv/Scripts/python.exe -m pip install -r requirements.txt
 copy .env.example .env        # 填 DEEPSEEK_API_KEY
 .venv/Scripts/python.exe -m runner.cli run --episode episodes/customer-tickets-001-deepseek-02.yaml --force
-.venv/Scripts/python.exe -m unittest discover -s tests -v          # 105 条
+.venv/Scripts/python.exe -m unittest discover -s tests -v          # 123 条
 .venv/Scripts/python.exe scripts/acceptance.py customer-tickets    # 按任务族验收
 ```
 
@@ -146,7 +146,7 @@ DAG 是计划模型生成的，不是手写图。`steps` 是节点，`depends_on
 
 - **B2**：数据核对与客服工单扩到 30–50 条（代码修复已有 31 条），加入检查器
   规则、失败注入与并行运行。
-- 发布前补顶层许可证、数据卡与引用信息。
+- 代码与文档采用 MIT 许可证（见 LICENSE），数据集范围与限制见 DATA_CARD.md；引用信息待补。
 
 ## 联系方式
 

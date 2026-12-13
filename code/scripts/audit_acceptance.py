@@ -19,8 +19,10 @@ REPO_ROOT = CODE_ROOT.parent
 RUNS_ROOT = CODE_ROOT / "runs"
 REPORT_PATH = REPO_ROOT / "B1验收" / "验收核对.json"
 sys.path.insert(0, str(CODE_ROOT))
+sys.path.insert(0, str(CODE_ROOT / "scripts"))
 
 from runner.contracts import validate_episode, validate_task  # noqa: E402
+from run_layout import resolve_run_dir  # noqa: E402
 
 CANONICAL_EPISODES = [
     "dr-001-deepseek-03",
@@ -67,7 +69,7 @@ def count_values(events: list[dict[str, Any]], field: str) -> dict[str, int]:
 
 
 def audit_one(episode_id: str) -> dict[str, Any]:
-    run_dir = RUNS_ROOT / episode_id
+    run_dir = resolve_run_dir(RUNS_ROOT, episode_id)
     episode_path = CODE_ROOT / "episodes" / f"{episode_id}.yaml"
     episode = load_json(episode_path)
     task_path = (CODE_ROOT / str(episode["task"])).resolve()

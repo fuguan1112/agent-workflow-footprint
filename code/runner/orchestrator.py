@@ -16,14 +16,19 @@ from .config import ROOT, load_config, load_json
 from .contracts import validate_episode, validate_task
 from .episode import Action, Observation
 from .eval import Evaluator
+from .metrics import network_rtt_stats
 from .observe import TraceWriter, env_hash
 from .planner import Planner
+from .provenance import git_commit_info
 from .service_registry import ServiceRegistry, preflight_services
 from .tools import ToolRuntime, build_registry, extract_initial_archive, snapshot_dir
 
+# Fallback only: task.budget and episode.limits should set an explicit budget.
+# These defaults match the common B1 task size instead of silently truncating a
+# long run at the old 8-step/8-call values.
 DEFAULT_LIMITS: dict[str, Any] = {
-    "max_steps": 8,
-    "max_tool_calls": 8,
+    "max_steps": 20,
+    "max_tool_calls": 25,
     "max_tokens": 0,
     "max_usd": 0.0,
 }
@@ -635,6 +640,7 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
         str(event.get("network_path")) for event in tool_call_events
         if event.get("network_path")
     })
+    rtt_stats = network_rtt_stats(tool_call_events)
     evaluation.update({
         "task_id": task["task_id"],
         "episode_id": episode_id,
@@ -650,6 +656,8 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
             1 for event in remote_events if event.get("server_footprint") is None
         ),
         "network_paths": network_paths,
+        "network_rtt_ms": None if rtt_stats is None else rtt_stats["p50"],
+        "network_rtt_stats": rtt_stats,
         "cost": {
             "plan_usd": round(float(plan_cost), 9) if pricing_known else None,
             "exec_usd": exec_cost,
@@ -673,6 +681,7 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
         "port_release_failed": service_shutdown["port_release_failed"],
         "status": "warning" if service_shutdown["port_release_failed"] else "ok",
     })
+    git_info = git_commit_info(ROOT)
     meta = {
         "episode_id": episode_id,
         "task_id": task["task_id"],
@@ -717,7 +726,8 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
         "plan_present": plan_present,
         "workspace_start": start_snapshot,
         "workspace_end": end_snapshot,
-        "network_rtt_ms": None,
+        "network_rtt_ms": None if rtt_stats is None else rtt_stats["p50"],
+        "network_rtt_stats": rtt_stats,
         "remote_tool_calls": len(remote_events),
         "remote_server_footprint_null": sum(
             1 for event in remote_events if event.get("server_footprint") is None
@@ -752,7 +762,8 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
         "service_preflight": preflight,
         "services": service_shutdown["services"],
         "port_release_failed": service_shutdown["port_release_failed"],
-        "git_commit": os.environ.get("RUNNER_GIT_COMMIT"),
+        "git_commit": git_info["git_commit"],
+        "git_commit_source": git_info["git_commit_source"],
         "status": status,
         "error": error,
     }

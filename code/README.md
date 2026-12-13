@@ -88,13 +88,14 @@ episode 的 `host` 配置；在 AutoDL 上跑时设成 `cloud_vm`，资源字段
 
 - `episode_id` 只接受普通名字：含 `/`、`\`、`..`、Windows 保留名（`CON`/`NUL`/`COM1` 等）会直接报错，不会拼出 `runs/` 之外的目录。
 - `ToolRuntime.reset()` 从任务初始状态恢复 workspace；`snapshot()` 返回文件数 + 内容摘要（path+size 的 sha256），`run_meta.workspace_start/end` 各记一次。
+- 评测在 workspace 的临时副本上执行：`pytest`/`python` 检查器以副本为 cwd，原 workspace 不参与执行；跑完删除副本，并校验原 workspace 指纹未变（`eval.json` 的 `sandboxed` / `workspace_unchanged`）。
 - `permissions` 可收窄工具操作（例如 `{"fs": {"ops": ["list", "read"]}}`），`side_effect=read` 的工具永远不能写；`require_approval` 的操作需要构造 `ToolRuntime(..., approver=...)`，默认拒绝。
-- `run_meta` 记 `seed`/`seed_sent`/`seed_effective`、`task_hash`、`episode_hash`、`model`、`model_version`、`request_ids`、`tool_versions`、`pricing`、`llm_calls`、`workspace_start/end`。`seed` 只作为采样提示发给 provider，`seed_effective=false` 表示不承诺可复现；`model_version` 取响应的 `system_fingerprint` 或 `model`，provider 没给时为 `null`，不猜。
+- `run_meta` 记 `seed`/`seed_sent`/`seed_effective`、`task_hash`、`episode_hash`、`model`、`model_version`、`request_ids`、`tool_versions`、`pricing`、`llm_calls`、`workspace_start/end`、`network_rtt_ms`/`network_rtt_stats`、`git_commit`/`git_commit_source`。`seed` 只作为采样提示发给 provider，`seed_effective=false` 表示不承诺可复现；`model_version` 取响应的 `system_fingerprint` 或 `model`，provider 没给时为 `null`，不猜。
 - 资源采样是进程级：`cpu_pct` 是“进程 CPU 时间增量 / wall time”（单核百分比，可能 >100）；`rss_mb` 是进程 RSS；`gpu_mem_mb` 优先取进程显存，NVML 不可用时为 `null`，`resource_scope.gpu_mem` 写 `process/device/unavailable`。
 
 ## 产物
 
-每次运行写到 `code/runs/<episode_id>/`（已 git 忽略）：
+验收族写到 `code/runs/<family>/<episode_id>/`（`family` 为 `code-repair` / `customer-tickets` / `data-reconciliation`）；`fs-001` 冒烟运行仍写到 `code/runs/<episode_id>/`（已 git 忽略）：
 
 ```text
 runs/fs-001-scripted-01/
@@ -102,7 +103,7 @@ runs/fs-001-scripted-01/
   plan.json         # 计划轨（plan_track=true 的任务必填）
   trace.jsonl       # 唯一事实源：episode_start / plan / llm_call / tool_call / submit / eval 事件
   eval.json         # 判分结果
-  run_meta.json     # host_id/host_role/env_hash/tools/limits/token/cost/pricing/llm_calls/error
+  run_meta.json     # host_id/host_role/env_hash/tools/limits/token/cost/pricing/llm_calls/network_rtt/git_commit/error
 ```
 
 `trace.jsonl` 的 `tool_call` 节点带：`latency_ms`、`bytes_in/out`、`cpu_pct`、`rss_mb`、
@@ -132,7 +133,7 @@ code/
   runner/           # 编排器 / agent / tools / observe / eval
   tasks/            # 任务合同 + 初始 workspace（三族九题 + 10 条 QuixBugs + 18 条 ClassEval + 远端题）
   episodes/         # 运行配置（scripted / deepseek）+ 脚本化动作
-  tests/            # 冒烟、mocked OpenAI、工具、策略、服务生命周期、远端（105 条）
+  tests/            # 冒烟、mocked OpenAI、工具、策略、服务生命周期、远端（123 条）
   scripts/          # 按任务族验收、审计、DAG 查看
   .vscode/          # 解释器与编码设置
   requirements.txt

@@ -1,0 +1,69 @@
+# 数据卡：智能体复杂任务工作流与节点足迹数据集
+
+## 1. 基本信息
+
+- **名称**：Agent Workflow & Node Footprint Dataset
+- **版本**：B1/B2 过渡版（2026-12）
+- **维护人**：甘建邦（Gan Jianbang），暨南大学计算机科学系
+- **联系方式**：ganjianbang2025@stu2025.jnu.edu.cn
+- **代码仓库**：见 README 中的仓库地址
+- **许可**：代码与文档为 MIT；合成任务夹具为 CC-BY-4.0；QuixBugs/ClassEval 衍生物保留上游 MIT（详见第 6 节）
+
+## 2. 数据集内容
+
+本数据集记录智能体在受控任务中的**计划轨**、**执行轨**、**判分结果**与**节点级资源足迹**。每次运行产出：
+
+| 文件 | 内容 |
+|---|---|
+| `plan.json` | planner 输出的 DAG（步骤节点与依赖边） |
+| `trace.jsonl` | 追加式事件日志：episode_start、plan、llm_call、tool_call、submit、eval |
+| `eval.json` | 逐条 success_check 的结果、分数与通过状态 |
+| `run_meta.json` | 主机、预算、token/费用、工具版本、workspace 摘要、network RTT 统计、git_commit 来源 |
+| `workspace/` | 该 episode 的最终世界状态（含任务产物） |
+
+运行产物位于 `code/runs/`，默认不纳入 Git；仓库只分发运行器、任务合同、初始状态、episode 配置和测试。
+
+## 3. 任务族与规模
+
+当前正式任务 38 条，另有 1 条 `fs-001` 脚本化冒烟任务：
+
+| 任务族 | 数量 | 说明 |
+|---|---:|---|
+| code-repair | 31 | 代码修复；含 QuixBugs 与 ClassEval 衍生的夹具 |
+| customer-tickets | 4 | 客服工单；001–003 已跑，004 为远端工单题（真实云上端到端尚未运行） |
+| data-reconciliation | 3 | 数据核对；SQLite/文件状态比对 |
+| fs-001 | 1 | 文件系统冒烟，仅用于链路验证，不计入正式规模 |
+
+每条任务包含 `task.json`（提示、工具白名单、预算、success_check、初始状态）、`initial/` 初始世界，以及 `episodes/` 中一条或多条运行配置。success_check 由 8 类程序化检查器组合而成：file_exists、file_equals、json_equals、contains、sql_assert、http_state、trace_assert、pytest、python。
+
+## 4. 采集与测量口径
+
+- **计划**：需要计划轨的任务在第一次工具调用前输出 `Plan(steps)`，落盘为 `plan.json`；alignment 将计划 DAG 与实际 tool_call 序列对齐，输出节点/边 P/R/F1、顺序冲突、计划覆盖率与首次偏离点。对齐只描述，不参与判分。
+- **执行**：每次工具调用记录 `latency_ms`、`bytes_in/out`、`cpu_pct`、`rss_mb`、`gpu_mem_mb`、`exec_mode`、`measurement_location`、`env_hash`；测不到的值写 `null`，不写 0。
+- **资源**：CPU/RSS 为进程级采样；GPU 显存优先取进程值，NVML 不可用时为 `null`。目前未采集 FLOPs、磁盘 IO 与网络字节级负载。
+- **模型**：已跑数据主要来自 DeepSeek 系列；seed 仅作为采样提示，`seed_effective=false` 表示 provider 不承诺可复现。
+- **重复**：当前多数任务只跑一次；跨模型、多 seed、pass@k 尚在计划中。
+
+## 5. 已知局限
+
+1. **规模**：38 条正式任务、3 个任务族，低于 120–200 条、8 族的目标。
+2. **模型覆盖**：仅 DeepSeek 系列有完整运行；第二、第三模型与 3×3 seed 矩阵未完成。
+3. **重复性**：缺少 pass@k 与自动化的重复运行一致性证据。
+4. **远端证据**：customer-tickets-004 已具备本地回环与远端适配器测试，但真实云上端到端运行尚未完成。
+5. **资源完整度**：GPU 显存采样依赖 NVML，部分环境为空；FLOPs、磁盘 IO、网络负载未纳入。
+6. **计划偏离**：多数运行呈 diverged，当前只有归因统计，尚无因果结论。
+7. **评测隔离**：检查器在 workspace 副本上运行，但仍是同机同用户子进程，不是强安全沙箱。
+
+## 6. 许可与来源
+
+- **代码与文档**：MIT，见 `LICENSE`。
+- **合成任务夹具**：CC-BY-4.0。
+- **QuixBugs 与 ClassEval 衍生物**：保留上游 MIT 许可证；再分发时请同时保留上游版权与许可声明。
+- **第三方服务**：工单服务为本仓库内的合成实现；不包含真实客户数据、个人数据、密钥或生产凭据。
+
+## 7. 维护
+
+- 任务新增或修改后，运行 `code/scripts/audit_acceptance.py` 与全量 unittest。
+- 计划对齐报表：`code/scripts/report_plan_alignment.py`。
+- 检查器抽测：`code/scripts/checker_spotcheck.py`。
+- 旧运行目录不进入版本库；需要对外发布运行样本时，应单独打包并标注来源 commit 与生成时间。

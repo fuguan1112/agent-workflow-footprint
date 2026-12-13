@@ -6,15 +6,25 @@ not a task failure: the run is marked error and no score is reported.
 
 from __future__ import annotations
 
+import hashlib
 import json
+import os
+import re
+import shutil
 import sqlite3
 import subprocess
 import sys
 import time
+import uuid
 import urllib.error
 import urllib.request
 from pathlib import Path
 from typing import Any, Callable
+
+_ANSI_ESCAPE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
+_CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+_SANDBOX_IGNORE = shutil.ignore_patterns(".git", "__pycache__", ".pytest_cache", "*.pyc")
+_FINGERPRINT_READ_LIMIT = 5_000_000
 
 
 class Evaluator:
@@ -231,22 +241,78 @@ class Evaluator:
             ok = ok and matched <= int(max_count)
         return {"name": name, "passed": ok, "detail": f"matched={matched}"}
 
+    @staticmethod
+    def _workspace_fingerprint(root: Path) -> str:
+        digest = hashlib.sha256()
+        for path in sorted(root.rglob("*")):
+            if not path.is_file():
+                continue
+            relative = path.relative_to(root)
+            if set(relative.parts) & {".git", "__pycache__", ".pytest_cache"} or path.suffix == ".pyc":
+                continue
+            stat = path.stat()
+            digest.update(relative.as_posix().encode("utf-8"))
+            digest.update(b"\t")
+            digest.update(str(stat.st_size).encode("ascii"))
+            digest.update(b"\t")
+            if stat.st_size <= _FINGERPRINT_READ_LIMIT:
+                digest.update(path.read_bytes())
+            digest.update(b"\n")
+        return digest.hexdigest()
+
+    @staticmethod
+    def _sanitize_output(text: str) -> tuple[str, bool]:
+        cleaned = _CONTROL_CHARS.sub("", _ANSI_ESCAPE.sub("", text))
+        return cleaned, cleaned != text
+
+    def _map_sandbox_arg(self, value: str, copy_root: Path) -> str:
+        try:
+            path = Path(value)
+        except (OSError, ValueError):
+            return value
+        if not path.is_absolute():
+            return value
+        try:
+            relative = path.resolve().relative_to(self.workspace)
+        except ValueError:
+            return value
+        return str(copy_root / relative)
+
     def _run_command(
         self, command: list[str], check: dict[str, Any], name: str,
     ) -> dict[str, Any]:
         timeout = float(check.get("timeout_s", 120))
-        proc = subprocess.run(
-            command,
-            cwd=str(self.workspace),
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-        )
+        before = self._workspace_fingerprint(self.workspace)
+        # Windows sandboxes may deny access to directories created by
+        # tempfile.mkdtemp (mode 0700); a sibling with normal mode is writable.
+        sandbox_root = self.workspace.parent / f"_runner_eval_{os.getpid()}_{uuid.uuid4().hex}"
+        sandbox_root.mkdir()
+        try:
+            copy_root = sandbox_root / "workspace"
+            shutil.copytree(self.workspace, copy_root, ignore=_SANDBOX_IGNORE)
+            sandboxed_command = [self._map_sandbox_arg(arg, copy_root) for arg in command]
+            env = os.environ.copy()
+            env["PYTHONDONTWRITEBYTECODE"] = "1"
+            proc = subprocess.run(
+                sandboxed_command,
+                cwd=str(copy_root),
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+                env=env,
+            )
+        finally:
+            shutil.rmtree(sandbox_root, ignore_errors=True)
+        after = self._workspace_fingerprint(self.workspace)
         output = (proc.stdout or "") + (proc.stderr or "")
+        cleaned, sanitized = self._sanitize_output(output)
         ok = proc.returncode == 0
         return {
             "name": name,
             "passed": ok,
             "detail": f"exit={proc.returncode}",
-            "output_tail": output[-2000:],
+            "sandboxed": True,
+            "workspace_unchanged": before == after,
+            "output_tail": cleaned[-2000:],
+            "output_tail_sanitized": sanitized,
         }
