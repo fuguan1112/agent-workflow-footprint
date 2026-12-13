@@ -16,7 +16,7 @@ from .config import ROOT, load_config, load_json
 from .contracts import validate_episode, validate_task
 from .episode import Action, Observation
 from .eval import Evaluator
-from .metrics import network_rtt_stats
+from .metrics import network_rtt_stats, stage_summary
 from .observe import TraceWriter, env_hash
 from .planner import Planner
 from .provenance import git_commit_info
@@ -413,6 +413,7 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
             episode["agent"], tools.list_tools(), ROOT,
             plan_track=plan_track, seed=seed, external_plan=external_plan,
         )
+        open_stages: dict[str, list[tuple[float, int]]] = {}
         while step < max_steps:
             step += 1
             t0 = time.perf_counter()
@@ -500,6 +501,18 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
                     status = "budget_exhausted"
                     break
 
+                action_args = action.args if isinstance(action.args, dict) else {}
+                if action.tool == "gate.request":
+                    trace.write({
+                        "type": "human_gate_open",
+                        "step_id": step,
+                        "node_id": f"g{step}",
+                        "parent_id": last_node,
+                        "gate_id": str(action_args.get("gate_id") or ""),
+                        "reason": str(action_args.get("reason") or "")[:500],
+                        "timeout_s": action_args.get("timeout_s", 0),
+                        "status": "pending",
+                    })
                 tool_calls += 1
                 obs = tools.call(action.tool or "", action.args)
                 trace.write({
@@ -541,6 +554,63 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
                     "content_len": len(obs.content),
                     "content_preview": obs.content[:500],
                 })
+                if obs.status == "ok" and action.tool == "stage.mark":
+                    try:
+                        stage_payload = json.loads(obs.content)
+                    except (TypeError, json.JSONDecodeError):
+                        stage_payload = {}
+                    stage_name = str(stage_payload.get("stage") or "")
+                    stage_op = str(
+                        stage_payload.get("stage_op")
+                        or action_args.get("op")
+                        or ""
+                    )
+                    if stage_name:
+                        duration_ms: float | None = None
+                        if stage_op == "start":
+                            open_stages.setdefault(stage_name, []).append(
+                                (time.perf_counter(), step)
+                            )
+                        elif stage_op == "end":
+                            stack = open_stages.get(stage_name) or []
+                            if stack:
+                                started_at, _ = stack.pop()
+                                duration_ms = round(
+                                    (time.perf_counter() - started_at) * 1000, 3
+                                )
+                        trace.write({
+                            "type": f"stage_{stage_op}" if stage_op in {"start", "end"} else "stage_mark",
+                            "step_id": step,
+                            "node_id": f"s{step}",
+                            "parent_id": last_node,
+                            "stage": stage_name,
+                            "note": stage_payload.get("note"),
+                            "stage_duration_ms": duration_ms,
+                            "payload": stage_payload,
+                            "status": "ok",
+                        })
+                if action.tool == "gate.request":
+                    try:
+                        gate_payload = json.loads(obs.content) if obs.status == "ok" else {}
+                    except (TypeError, json.JSONDecodeError):
+                        gate_payload = {}
+                    trace.write({
+                        "type": "human_gate_decision",
+                        "step_id": step,
+                        "node_id": f"g{step}",
+                        "parent_id": last_node,
+                        "gate_id": str(
+                            gate_payload.get("gate_id")
+                            or action_args.get("gate_id")
+                            or ""
+                        ),
+                        "decision": gate_payload.get("decision", "error" if obs.status != "ok" else None),
+                        "wait_ms": gate_payload.get("wait_ms"),
+                        "timed_out": bool(gate_payload.get("timed_out", False)),
+                        "by": gate_payload.get("by"),
+                        "error": obs.error,
+                        "status": obs.status,
+                    })
                 for item in obs.meta.get("http_attempts") or []:
                     trace.write({
                         "type": "http_attempt",
@@ -641,6 +711,7 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
         if event.get("network_path")
     })
     rtt_stats = network_rtt_stats(tool_call_events)
+    stage_stats = stage_summary(trace_events)
     evaluation.update({
         "task_id": task["task_id"],
         "episode_id": episode_id,
@@ -658,6 +729,7 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
         "network_paths": network_paths,
         "network_rtt_ms": None if rtt_stats is None else rtt_stats["p50"],
         "network_rtt_stats": rtt_stats,
+        "stage_summary": stage_stats,
         "cost": {
             "plan_usd": round(float(plan_cost), 9) if pricing_known else None,
             "exec_usd": exec_cost,
@@ -728,6 +800,7 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
         "workspace_end": end_snapshot,
         "network_rtt_ms": None if rtt_stats is None else rtt_stats["p50"],
         "network_rtt_stats": rtt_stats,
+        "stage_summary": stage_stats,
         "remote_tool_calls": len(remote_events),
         "remote_server_footprint_null": sum(
             1 for event in remote_events if event.get("server_footprint") is None

@@ -146,6 +146,30 @@ class OpenAIAgent:
             "and only submit after the requested file/answer exists. "
             "Never invent tool output. Paths are relative to the episode workspace."
         )
+        names = {str(tool.get("name")) for tool in self.tools}
+        if "python.local" in names:
+            text += (
+                " Use python.local to run a .py file in the workspace or a short "
+                "inline snippet; it returns the exit code and the tail of stdout. "
+                "It runs on the host, not in a security sandbox."
+            )
+        if "http.fetch" in names:
+            text += (
+                " Use http.fetch for read-only GET requests when the task needs "
+                "external papers or repositories; save what you need before "
+                "submitting."
+            )
+        if "stage.mark" in names:
+            text += (
+                " Mark each long phase with stage.mark op=start or op=end and the "
+                "same stage name; the trace records stage boundaries and durations."
+            )
+        if "gate.request" in names:
+            text += (
+                " Use gate.request only when a human decision is genuinely needed; "
+                "it waits for an operator to write workspace/gates/<gate_id>.json "
+                "with decision approve, reject or edit, and returns pending on timeout."
+            )
         if self.external_plan:
             steps = [
                 str(step.get("action") or step.get("id") or "")

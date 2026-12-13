@@ -11,6 +11,7 @@ import atexit
 import hashlib
 import json
 import os
+import re
 import shutil
 import sqlite3
 import socket
@@ -203,6 +204,127 @@ PYTEST_MANIFEST: dict[str, Any] = {
 }
 
 
+PYTHON_MANIFEST: dict[str, Any] = {
+    "name": "python.local",
+    "version": "0.1.0",
+    "description": (
+        "Run Python inside the episode workspace. op=run; pass exactly one of "
+        "path (a .py file) or code (inline). Returns exit code, duration and "
+        "stdout/stderr tails. This is a local subprocess, not a security sandbox."
+    ),
+    "input_schema": {
+        "type": "object",
+        "properties": {
+            "op": {"type": "string", "enum": ["run"]},
+            "path": {"type": "string"},
+            "code": {"type": "string"},
+            "args": {"type": "array"},
+            "timeout_s": {"type": "integer"},
+            "max_output_chars": {"type": "integer"},
+        },
+        "required": ["op"],
+    },
+    "side_effect": "read_write",
+    "allowed_operations": ["run"],
+    "required_by_op": {"run": []},
+    "resource_class": "R1",
+    "state_scope": "episode_local",
+    "source": "local_python_subprocess",
+    "license": "MIT",
+    "reset_policy": "none",
+    "exec_mode": "local_deterministic",
+}
+
+
+HTTP_FETCH_MANIFEST: dict[str, Any] = {
+    "name": "http.fetch",
+    "version": "0.1.0",
+    "description": (
+        "Read-only HTTP GET for paper/repository material. op=get; http/https "
+        "only; returns status, content type, final URL, sha256 and capped text."
+    ),
+    "input_schema": {
+        "type": "object",
+        "properties": {
+            "op": {"type": "string", "enum": ["get"]},
+            "url": {"type": "string"},
+            "timeout_s": {"type": "integer"},
+            "max_bytes": {"type": "integer"},
+            "headers": {"type": "object"},
+        },
+        "required": ["op", "url"],
+    },
+    "side_effect": "read",
+    "allowed_operations": ["get"],
+    "required_by_op": {"get": ["url"]},
+    "resource_class": "R2",
+    "state_scope": "episode_local",
+    "source": "local_stdlib_http",
+    "license": "MIT",
+    "reset_policy": "none",
+    "exec_mode": "local_http",
+}
+
+
+STAGE_MANIFEST: dict[str, Any] = {
+    "name": "stage.mark",
+    "version": "0.1.0",
+    "description": (
+        "Record one workflow stage boundary. op=start/end; stage is a short "
+        "stable label; note is optional. stage_start/stage_end events are "
+        "written by the orchestrator, not by this adapter."
+    ),
+    "input_schema": {
+        "type": "object",
+        "properties": {
+            "op": {"type": "string", "enum": ["start", "end"]},
+            "stage": {"type": "string"},
+            "note": {"type": "string"},
+        },
+        "required": ["op", "stage"],
+    },
+    "side_effect": "read",
+    "allowed_operations": ["start", "end"],
+    "required_by_op": {"start": ["stage"], "end": ["stage"]},
+    "resource_class": "R0",
+    "state_scope": "episode_local",
+    "source": "local_runner",
+    "license": "MIT",
+    "reset_policy": "none",
+    "exec_mode": "local_deterministic",
+}
+
+
+GATE_MANIFEST: dict[str, Any] = {
+    "name": "gate.request",
+    "version": "0.1.0",
+    "description": (
+        "Wait for a human decision file at gates/<gate_id>.json. op=request; "
+        "returns approve/reject/edit, or pending after timeout_s. This is a "
+        "real wait, not a simulated approval."
+    ),
+    "input_schema": {
+        "type": "object",
+        "properties": {
+            "op": {"type": "string", "enum": ["request"]},
+            "gate_id": {"type": "string"},
+            "reason": {"type": "string"},
+            "timeout_s": {"type": "integer"},
+        },
+        "required": ["op", "gate_id"],
+    },
+    "side_effect": "read",
+    "allowed_operations": ["request"],
+    "required_by_op": {"request": ["gate_id"]},
+    "resource_class": "R0",
+    "state_scope": "episode_local",
+    "source": "local_runner",
+    "license": "MIT",
+    "reset_policy": "none",
+    "exec_mode": "local_deterministic",
+}
+
+
 TICKETS_API_MANIFEST: dict[str, Any] = {
     "name": "tickets.api",
     "version": "0.1.0",
@@ -281,6 +403,10 @@ TOOL_MANIFESTS: dict[str, dict[str, Any]] = {
     "sqlite.mcp": SQLITE_MCP_MANIFEST,
     "git.local": GIT_MANIFEST,
     "pytest.local": PYTEST_MANIFEST,
+    "python.local": PYTHON_MANIFEST,
+    "http.fetch": HTTP_FETCH_MANIFEST,
+    "stage.mark": STAGE_MANIFEST,
+    "gate.request": GATE_MANIFEST,
     "tickets.api": TICKETS_API_MANIFEST,
     "approval.local": APPROVAL_MANIFEST,
 }
@@ -1204,6 +1330,363 @@ class PytestAdapter(ToolAdapter):
         }
 
 
+class PythonAdapter(ToolAdapter):
+    """Run a Python script or inline snippet inside one episode workspace.
+
+    The adapter deliberately uses the runner's interpreter, so an episode can
+    run the code it wrote without a second environment.  It is not a security
+    boundary: the child process can read the host filesystem.  Permission and
+    task scope are enforced at the episode level, not by this subprocess.
+    """
+
+    manifest = PYTHON_MANIFEST
+
+    def __init__(self, workspace: str | Path) -> None:
+        super().__init__(PYTHON_MANIFEST)
+        self.workspace = Path(workspace).resolve()
+        self.workspace.mkdir(parents=True, exist_ok=True)
+
+    def _resolve(self, rel: str) -> Path:
+        if not rel:
+            raise ValueError("path is required")
+        candidate = Path(rel)
+        if candidate.is_absolute():
+            raise ValueError("absolute paths are not allowed")
+        target = (self.workspace / candidate).resolve()
+        if target != self.workspace and self.workspace not in target.parents:
+            raise ValueError("path escapes workspace")
+        if not target.is_file():
+            raise FileNotFoundError(rel)
+        if target.suffix.lower() != ".py":
+            raise ValueError("python.local path must be a .py file")
+        return target
+
+    @staticmethod
+    def _clamp(value: Any, default: int, low: int, high: int) -> int:
+        try:
+            number = int(value)
+        except (TypeError, ValueError):
+            number = default
+        return max(low, min(high, number))
+
+    @staticmethod
+    def _tail(text: Any, limit: int) -> str:
+        rendered = text.decode("utf-8", "replace") if isinstance(text, bytes) else str(text or "")
+        return rendered[-limit:]
+
+    @staticmethod
+    def _size(text: Any) -> int:
+        if text is None:
+            return 0
+        if isinstance(text, bytes):
+            return len(text)
+        return len(str(text).encode("utf-8"))
+
+    def call(self, args: dict[str, Any]) -> str:
+        if str(args.get("op", "")) != "run":
+            raise ValueError(f"unknown op: {args.get('op')!r}")
+        path = str(args.get("path") or "").strip()
+        code = args.get("code")
+        if bool(path) == bool(code):
+            raise ValueError("pass exactly one of path or code")
+
+        timeout_s = self._clamp(args.get("timeout_s"), 120, 1, 3600)
+        limit = self._clamp(args.get("max_output_chars"), 12000, 500, 100000)
+        raw_args = args.get("args") or []
+        if not isinstance(raw_args, list):
+            raise ValueError("args must be an array")
+        child_args = [str(item) for item in raw_args[:32]]
+
+        if path:
+            target = self._resolve(path)
+            command = [sys.executable, str(target), *child_args]
+            mode = "path"
+            target_rel: str | None = target.relative_to(self.workspace).as_posix()
+            code_chars = None
+        else:
+            command = [sys.executable, "-c", str(code), *child_args]
+            mode = "inline"
+            target_rel = None
+            code_chars = len(str(code))
+
+        env = os.environ.copy()
+        env["PYTHONDONTWRITEBYTECODE"] = "1"
+        env.setdefault("MPLBACKEND", "Agg")
+        prior_path = env.get("PYTHONPATH")
+        env["PYTHONPATH"] = (
+            str(self.workspace) + (os.pathsep + prior_path if prior_path else "")
+        )
+
+        started = time.perf_counter()
+        timed_out = False
+        exit_code: int | None
+        try:
+            proc = subprocess.run(
+                command,
+                cwd=str(self.workspace),
+                env=env,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=timeout_s,
+                check=False,
+            )
+            exit_code = proc.returncode
+            stdout, stderr = proc.stdout, proc.stderr
+        except subprocess.TimeoutExpired as exc:
+            timed_out = True
+            exit_code = 124
+            stdout, stderr = exc.stdout, exc.stderr
+        duration_ms = round((time.perf_counter() - started) * 1000, 3)
+        result = {
+            "op": "run",
+            "mode": mode,
+            "target": target_rel,
+            "code_chars": code_chars,
+            "exit_code": exit_code,
+            "timed_out": timed_out,
+            "passed": exit_code == 0,
+            "duration_ms": duration_ms,
+            "stdout_tail": self._tail(stdout, limit),
+            "stderr_tail": self._tail(stderr, min(limit, 4000)),
+            "stdout_bytes": self._size(stdout),
+            "stderr_bytes": self._size(stderr),
+        }
+        return json.dumps(result, ensure_ascii=False, sort_keys=True)
+
+    def health(self) -> dict[str, Any]:
+        return {
+            "ok": True,
+            "name": "python.local",
+            "workspace": str(self.workspace),
+            "python": sys.version.split()[0],
+            "executable": sys.executable,
+        }
+
+
+class HttpFetchAdapter(ToolAdapter):
+    """Read-only HTTP GET for papers, repositories and documentation.
+
+    Network access is opt-in at the task level: when ``allowed_hosts`` is set,
+    only those hostnames are reachable.  The body is capped before decoding so
+    a large PDF or HTML page cannot silently consume the run's context.
+    """
+
+    manifest = HTTP_FETCH_MANIFEST
+
+    def __init__(self, workspace: str | Path, options: dict[str, Any] | None = None) -> None:
+        super().__init__(HTTP_FETCH_MANIFEST)
+        self.workspace = Path(workspace).resolve()
+        self.workspace.mkdir(parents=True, exist_ok=True)
+        opts = options or {}
+        allowed = opts.get("allowed_hosts") or []
+        if isinstance(allowed, str):
+            allowed = [allowed]
+        self.allowed_hosts = {
+            str(host).strip().lower() for host in allowed if str(host).strip()
+        }
+        self.user_agent = str(opts.get("user_agent") or "agent-footprint-runner/0.1")
+        self.last_meta: dict[str, Any] = {}
+
+    @staticmethod
+    def _clamp(value: Any, default: int, low: int, high: int) -> int:
+        try:
+            number = int(value)
+        except (TypeError, ValueError):
+            number = default
+        return max(low, min(high, number))
+
+    def call(self, args: dict[str, Any]) -> str:
+        if str(args.get("op", "")) != "get":
+            raise ValueError(f"unknown op: {args.get('op')!r}")
+        url = str(args.get("url") or "").strip()
+        parsed = urllib.parse.urlsplit(url)
+        if parsed.scheme not in {"http", "https"}:
+            raise ValueError("url must use http or https")
+        host = (parsed.hostname or "").lower()
+        if not host:
+            raise ValueError("url has no host")
+        if self.allowed_hosts and host not in self.allowed_hosts:
+            raise ValueError(f"host not allowed: {host}")
+
+        timeout_s = self._clamp(args.get("timeout_s"), 30, 1, 120)
+        max_bytes = self._clamp(args.get("max_bytes"), 2_000_000, 1_000, 10_000_000)
+        headers = args.get("headers") or {}
+        if not isinstance(headers, dict):
+            raise ValueError("headers must be an object")
+        request_headers = {
+            str(key): str(value) for key, value in headers.items()
+        }
+        request_headers.setdefault("User-Agent", self.user_agent)
+        request = urllib.request.Request(url, headers=request_headers, method="GET")
+
+        started = time.perf_counter()
+        status_code: int
+        final_url: str
+        content_type = ""
+        raw: bytes
+        try:
+            with urllib.request.urlopen(request, timeout=timeout_s) as response:
+                status_code = int(response.status)
+                final_url = str(response.geturl())
+                content_type = str(response.headers.get("Content-Type") or "")
+                raw = response.read(max_bytes + 1)
+        except urllib.error.HTTPError as exc:
+            status_code = int(exc.code)
+            final_url = str(exc.geturl())
+            content_type = str(exc.headers.get("Content-Type") or "") if exc.headers else ""
+            raw = exc.read(max_bytes + 1)
+        duration_ms = round((time.perf_counter() - started) * 1000, 3)
+        truncated = len(raw) > max_bytes
+        body = raw[:max_bytes]
+        final_scheme = urllib.parse.urlsplit(final_url).scheme
+        if final_scheme not in {"http", "https"}:
+            raise ValueError(f"redirected to unsupported scheme: {final_scheme}")
+
+        charset_match = re.search(r"charset\s*=\s*([A-Za-z0-9._-]+)", content_type)
+        charset = charset_match.group(1) if charset_match else "utf-8"
+        try:
+            text = body.decode(charset, "replace")
+        except LookupError:
+            text = body.decode("utf-8", "replace")
+
+        self.last_meta = {
+            "exec_mode": "local_http",
+            "network_path": "internet",
+            "network_rtt_ms": duration_ms,
+            "remote_tool": False,
+            "http_status": status_code,
+        }
+        result = {
+            "op": "get",
+            "url": url,
+            "final_url": final_url,
+            "status_code": status_code,
+            "content_type": content_type,
+            "duration_ms": duration_ms,
+            "bytes_read": len(raw),
+            "truncated": truncated,
+            "sha256": hashlib.sha256(body).hexdigest(),
+            "text": text,
+        }
+        return json.dumps(result, ensure_ascii=False, sort_keys=True)
+
+    def health(self) -> dict[str, Any]:
+        return {
+            "ok": True,
+            "name": "http.fetch",
+            "allowed_hosts": sorted(self.allowed_hosts),
+        }
+
+
+class StageAdapter(ToolAdapter):
+    """Validate a stage boundary; event emission belongs to the orchestrator."""
+
+    manifest = STAGE_MANIFEST
+
+    def __init__(self) -> None:
+        super().__init__(STAGE_MANIFEST)
+        self.last_meta: dict[str, Any] = {}
+
+    def call(self, args: dict[str, Any]) -> str:
+        op = str(args.get("op", ""))
+        if op not in {"start", "end"}:
+            raise ValueError(f"unknown op: {op!r}")
+        stage = str(args.get("stage") or "").strip()
+        if not stage or len(stage) > 64:
+            raise ValueError("stage must be 1-64 characters")
+        if any(char in stage for char in '/\\:*?"<>|') or any(ord(char) < 32 for char in stage):
+            raise ValueError("stage contains a reserved path character")
+        note = str(args.get("note") or "")[:500]
+        self.last_meta = {"stage": stage, "stage_op": op}
+        return json.dumps(
+            {"op": op, "stage": stage, "note": note, "status": "recorded"},
+            ensure_ascii=False, sort_keys=True,
+        )
+
+
+class GateAdapter(ToolAdapter):
+    """Wait for a human decision file written by the operator."""
+
+    manifest = GATE_MANIFEST
+    _GATE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+
+    def __init__(self, workspace: str | Path) -> None:
+        super().__init__(GATE_MANIFEST)
+        self.workspace = Path(workspace).resolve()
+        self.workspace.mkdir(parents=True, exist_ok=True)
+        self.last_meta: dict[str, Any] = {}
+
+    @staticmethod
+    def _clamp(value: Any, default: int, low: int, high: int) -> int:
+        try:
+            number = int(value)
+        except (TypeError, ValueError):
+            number = default
+        return max(low, min(high, number))
+
+    def _decision_path(self, gate_id: str) -> Path:
+        return self.workspace / "gates" / f"{gate_id}.json"
+
+    def call(self, args: dict[str, Any]) -> str:
+        if str(args.get("op", "")) != "request":
+            raise ValueError(f"unknown op: {args.get('op')!r}")
+        gate_id = str(args.get("gate_id") or "").strip()
+        if not self._GATE_ID.match(gate_id):
+            raise ValueError("gate_id must be 1-64 letters, digits, dots, dashes or underscores")
+        timeout_s = self._clamp(args.get("timeout_s"), 0, 0, 1800)
+        reason = str(args.get("reason") or "")[:500]
+        path = self._decision_path(gate_id)
+        started = time.perf_counter()
+        while True:
+            if path.is_file():
+                data = json.loads(path.read_text(encoding="utf-8"))
+                if not isinstance(data, dict):
+                    raise ValueError("gate decision must be a JSON object")
+                decision = str(data.get("decision") or "").strip().lower()
+                if decision not in {"approve", "reject", "edit"}:
+                    raise ValueError("gate decision must be approve, reject or edit")
+                wait_ms = round((time.perf_counter() - started) * 1000, 3)
+                self.last_meta = {
+                    "gate_id": gate_id,
+                    "gate_decision": decision,
+                    "gate_wait_ms": wait_ms,
+                    "gate_source": path.relative_to(self.workspace).as_posix(),
+                }
+                return json.dumps(
+                    {
+                        "decision": decision,
+                        "gate_id": gate_id,
+                        "reason": reason,
+                        "by": data.get("by"),
+                        "note": data.get("note"),
+                        "wait_ms": wait_ms,
+                    },
+                    ensure_ascii=False, sort_keys=True,
+                )
+            elapsed = time.perf_counter() - started
+            if elapsed >= timeout_s:
+                break
+            time.sleep(min(0.25, max(0.0, timeout_s - elapsed)))
+        wait_ms = round((time.perf_counter() - started) * 1000, 3)
+        self.last_meta = {
+            "gate_id": gate_id,
+            "gate_decision": "pending",
+            "gate_wait_ms": wait_ms,
+        }
+        return json.dumps(
+            {
+                "decision": "pending",
+                "gate_id": gate_id,
+                "reason": reason,
+                "timed_out": True,
+                "wait_ms": wait_ms,
+            },
+            ensure_ascii=False, sort_keys=True,
+        )
+
+
 class TicketsApiAdapter(ToolAdapter):
     """HTTP adapter for the episode-local ticket service.
 
@@ -1811,6 +2294,14 @@ def build_registry(
             registry.add(GitAdapter(workspace))
         elif name == "pytest.local":
             registry.add(PytestAdapter(workspace))
+        elif name == "python.local":
+            registry.add(PythonAdapter(workspace))
+        elif name == "http.fetch":
+            registry.add(HttpFetchAdapter(workspace, options.get(name) or {}))
+        elif name == "stage.mark":
+            registry.add(StageAdapter())
+        elif name == "gate.request":
+            registry.add(GateAdapter(workspace))
         elif name == "tickets.api":
             registry.add(TicketsApiAdapter(
                 workspace,
@@ -1973,6 +2464,19 @@ class ToolRuntime:
                 failure_origin="policy",
                 meta=self._policy_meta(name, args),
             )
+        if name == "python.local":
+            has_path = bool(str(args.get("path") or "").strip())
+            has_code = bool(args.get("code"))
+            if has_path == has_code:
+                return Observation(
+                    kind="tool_result", tool=name, status="error",
+                    error=(
+                        "invalid args for python.local: pass exactly one of "
+                        "'path' or 'code'"
+                    ),
+                    failure_origin="policy",
+                    meta=self._policy_meta(name, args),
+                )
         if op not in self._allowed_ops(name):
             return Observation(
                 kind="tool_result", tool=name, status="error",
@@ -2014,7 +2518,7 @@ class ToolRuntime:
             status, error = "ok", ""
         except Exception as exc:  # noqa: BLE001 - tool errors are data
             content, status, error = "", "error", f"{type(exc).__name__}: {exc}"
-            if name in {"sqlite", "sqlite.local", "sqlite.mcp", "git.local", "pytest.local", "tickets.api", "approval.local"} and isinstance(exc, (ValueError, FileNotFoundError)):
+            if name in {"sqlite", "sqlite.local", "sqlite.mcp", "git.local", "pytest.local", "tickets.api", "approval.local", "python.local", "http.fetch", "stage.mark", "gate.request"} and isinstance(exc, (ValueError, FileNotFoundError)):
                 origin_hint = "policy"
         finally:
             latency_ms = (time.perf_counter_ns() - t0) / 1e6
@@ -2075,6 +2579,12 @@ class ToolRuntime:
                 "http_attempts": adapter_meta.get("http_attempts") or [],
                 "remote_tool": bool(adapter_meta.get("remote_tool", False)),
                 "remote_base_url": adapter_meta.get("remote_base_url"),
+                "stage": adapter_meta.get("stage"),
+                "stage_op": adapter_meta.get("stage_op"),
+                "gate_id": adapter_meta.get("gate_id"),
+                "gate_decision": adapter_meta.get("gate_decision"),
+                "gate_wait_ms": adapter_meta.get("gate_wait_ms"),
+                "gate_source": adapter_meta.get("gate_source"),
             },
         )
 

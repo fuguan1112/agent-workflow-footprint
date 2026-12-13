@@ -1,8 +1,9 @@
 # code/：运行器与受控任务底座
 
 本目录是数据集的采集与运行框架。它从 A 阶段的“一个任务、一个工具、一个模型”起步，当前覆盖
-38 条正式任务、3 个任务族，以及本地文件、SQLite、Git、pytest、MCP、HTTP 工单等工具形态；
-计划轨、执行轨、判分与节点级足迹都已跑通。复杂任务试点（论文全流程）不在本目录，见根目录 Roadmap。
+38 条 L0 正式任务、3 个任务族，以及本地文件、SQLite、Git、pytest、MCP、HTTP 工单、本地 Python、
+网络读取、阶段标记、人工门等工具形态；计划轨、执行轨、判分与节点级足迹都已跑通。复杂任务试点
+（论文全流程）的任务与 campaign 会逐步加进来，路线见根目录 Roadmap。
 
 ## 为什么在本机跑
 
@@ -85,6 +86,25 @@ episode 的 `host` 配置；在 AutoDL 上跑时设成 `cloud_vm`，资源字段
   `status=error`，不会执行。工具报错会以 `tool_error` 观察回灌给 agent，运行继续
   （仍受 `max_steps` / `max_tool_calls` 约束），不再直接结束 episode。
 
+## 执行、阶段与人工门
+
+复杂任务要真的跑代码、分阶段、等人拍板，所以工具集在 L0 的 fs / git / pytest / sqlite 之外补了四个：
+
+- `python.local`：在 workspace 内跑 `.py` 文件或 `-c` 代码，cwd=workspace，用当前
+  `sys.executable` 和已装依赖；`timeout_s` 默认 120、上限 3600。**它是本地子进程，不是安全
+  沙箱**，只能用于受信任务，不能拿它隔离不可信代码。
+- `http.fetch`：只读 GET；可选 `allowed_hosts`；`max_bytes` 默认 2MB、上限 10MB；
+  trace 记 `network_path=internet`、`network_rtt_ms`。
+- `stage.mark`：`op=start|end` + `stage`，同一 stage 名 start/end 配对；trace 写
+  `stage_start` / `stage_end`，带 `stage_duration_ms`。
+- `gate.request`：真实等待人工门。运行中由操作者写 `workspace/gates/<gate_id>.json`
+  （`{"decision":"approve|reject|edit", ...}`），`timeout_s` 内没等到就返回 `pending`；
+  trace 写 `human_gate_open` / `human_gate_decision`。
+
+`eval.json` / `run_meta.json` 的 `stage_summary` 汇总 stage 数、starts/ends、未闭合 stage、
+总时长和逐 stage 明细。人工门的 `gate_wait_ms` 单独记；工具 `latency_ms` 也包含这段等待，
+分析时用 `gate_wait_ms` 区分“等人”和“工具本身慢”。
+
 ## 路径、状态与复现
 
 - `episode_id` 只接受普通名字：含 `/`、`\`、`..`、Windows 保留名（`CON`/`NUL`/`COM1` 等）会直接报错，不会拼出 `runs/` 之外的目录。
@@ -102,16 +122,17 @@ episode 的 `host` 配置；在 AutoDL 上跑时设成 `cloud_vm`，资源字段
 runs/fs-001-scripted-01/
   workspace/        # 该 episode 的隔离世界：data/、out/
   plan.json         # 计划轨（plan_track=true 的任务必填）
-  trace.jsonl       # 唯一事实源：episode_start / plan / llm_call / tool_call / submit / eval 事件
-  eval.json         # 判分结果
-  run_meta.json     # host_id/host_role/env_hash/tools/limits/token/cost/pricing/llm_calls/network_rtt/git_commit/error
+  trace.jsonl       # 唯一事实源：episode_start / plan / llm_call / tool_call / stage_* / human_gate_* / submit / eval
+  eval.json         # 判分结果 + stage_summary
+  run_meta.json     # host_id/host_role/env_hash/tools/limits/token/cost/pricing/llm_calls/network_rtt/git_commit/stage_summary/error
 ```
 
 `trace.jsonl` 的 `tool_call` 节点带：`latency_ms`、`bytes_in/out`、`cpu_pct`、`rss_mb`、
 `gpu_mem_mb`、`exec_mode`、`measurement_location`、`env_hash`。测不到的值是 `null`，不是 `0`。
 
 远端工具的 `tool_call` 额外带 `remote_tool`、`network_path`、`network_rtt_ms`；服务端足迹未采集时
-`remote_server_footprint_null`，不与本地资源混算。
+`remote_server_footprint_null`，不与本地资源混算。`stage.mark` / `gate.request` 的 `tool_call`
+另带 `stage` / `stage_op` / `gate_id` / `gate_decision` / `gate_wait_ms` / `gate_source`。
 
 `llm_call` 每个真实 provider 请求一条（plan、每批 `tool_calls`、submit），带 `request_id`、
 `model`、`model_version`、`usage`、`latency_ms`；`cost_usd` 是本次调用的增量，
@@ -135,9 +156,9 @@ runs/fs-001-scripted-01/
 ```text
 code/
   runner/           # 编排器 / agent / tools / observe / eval
-  tasks/            # 任务合同 + 初始 workspace（三族九题 + 10 条 QuixBugs + 18 条 ClassEval + 远端题）
+  tasks/            # 任务合同 + 初始 workspace（L0 三族 38 题 + 复杂任务试点）
   episodes/         # 运行配置（scripted / deepseek）+ 脚本化动作
-  tests/            # 冒烟、mocked OpenAI、工具、策略、服务生命周期、远端（123 条）
+  tests/            # 冒烟、mocked OpenAI、工具、策略、服务生命周期、远端、阶段/人工门（131 条）
   scripts/          # 按任务族验收、审计、DAG 查看
   .vscode/          # 解释器与编码设置
   requirements.txt
