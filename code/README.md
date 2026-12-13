@@ -1,12 +1,15 @@
-# code/：A 阶段主链路
+# code/：运行器与受控任务底座
 
-本目录是数据集构建框架的最小可运行版本（A 阶段）：**一个任务、一个工具、一个模型**，把
-`task.json → plan.json → trace.jsonl → eval.json` 跑通。B 阶段再扩工具、任务族、失败注入与并行。
+> **读者对象**：甘建邦与后续接手 `code/` 的 agent。这是运行手册与实现说明，不是项目 viewer 首页（viewer 请看根目录 [README.md](../README.md)）。
+
+本目录是数据集的采集与运行框架。它从 A 阶段的“一个任务、一个工具、一个模型”起步，当前覆盖
+38 条正式任务、3 个任务族，以及本地文件、SQLite、Git、pytest、MCP、HTTP 工单等工具形态；
+计划轨、执行轨、判分与节点级足迹都已跑通。复杂任务试点（论文全流程）不在本目录，见根目录 Roadmap。
 
 ## 为什么在本机跑
 
-- 要记录**权威的** CPU / RSS / GPU / 延迟，必须在真实硬件上测；云主机是虚拟机，数字不可比。
-- A 阶段只用本地文件工具，不需要 GPU；有 5060Ti 的 Windows 本机正合适。
+- 要记录**本地权威的** CPU / RSS / GPU / 延迟，必须在真实硬件上测；云主机是虚拟机，数字不可比。
+- 底座早期只用本地文件工具，不需要 GPU；有 5060Ti 的 Windows 本机正合适。
 - 以后 AutoDL 只当“工具机/远程服务载体”，trace 里用 `measurement_location=cloud_vm`、资源字段 `null`，不混进本地数据。
 
 ## 环境
@@ -95,7 +98,7 @@ episode 的 `host` 配置；在 AutoDL 上跑时设成 `cloud_vm`，资源字段
 
 ## 产物
 
-验收族写到 `code/runs/<family>/<episode_id>/`（`family` 为 `code-repair` / `customer-tickets` / `data-reconciliation`）；`fs-001` 冒烟运行仍写到 `code/runs/<episode_id>/`（已 git 忽略）：
+直接 `runner.cli run` 写到 `code/runs/<episode_id>/`；`scripts/acceptance.py` 按族写到 `code/runs/<family>/<episode_id>/`（`family` 为 `code-repair` / `customer-tickets` / `data-reconciliation`）。两类目录都已 git 忽略：
 
 ```text
 runs/fs-001-scripted-01/
@@ -108,6 +111,9 @@ runs/fs-001-scripted-01/
 
 `trace.jsonl` 的 `tool_call` 节点带：`latency_ms`、`bytes_in/out`、`cpu_pct`、`rss_mb`、
 `gpu_mem_mb`、`exec_mode`、`measurement_location`、`env_hash`。测不到的值是 `null`，不是 `0`。
+
+远端工具的 `tool_call` 额外带 `remote_tool`、`network_path`、`network_rtt_ms`；服务端足迹未采集时
+`remote_server_footprint_null`，不与本地资源混算。
 
 `llm_call` 每个真实 provider 请求一条（plan、每批 `tool_calls`、submit），带 `request_id`、
 `model`、`model_version`、`usage`、`latency_ms`；`cost_usd` 是本次调用的增量，

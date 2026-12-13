@@ -1,28 +1,51 @@
 <div align="center">
 
-# 智能体工作流与节点足迹数据集
+# 智能体复杂任务工作流与时空负载数据集
 
-**不只记录智能体答了什么，还记录它怎么计划、实际执行了什么、每个节点花了多少资源。**
+**不只记录智能体答了什么，还记录它怎么计划、实际执行了什么，以及每个节点在时间和空间上花了多少资源。**
 
 [![Python](https://img.shields.io/badge/python-3.12-blue.svg)](https://www.python.org/)
 [![测试](https://img.shields.io/badge/tests-123%20passed-brightgreen.svg)](#快速开始)
 [![任务](https://img.shields.io/badge/tasks-38-9cf.svg)](#任务族)
 [![里程碑](https://img.shields.io/badge/milestone-B1%20accepted-informational.svg)](#结果)
 
-[English](README.md) · [设计方案](设计方案.md) · [运行器说明](code/README.md)
+[English](README.md) · [设计方案](设计方案.md) · [运行器说明](code/README.md) · [数据卡](DATA_CARD.md)
 
 </div>
 
 ---
 
-## 为什么做这个数据集
+> **读者对象**：项目 viewer（外部访客、评审、同学）与项目负责人甘建邦。
+> 这不是运行手册；要装环境、跑 episode、改 runner，请看 [code/README.md](code/README.md)。
+> **文档性质**：公开说明，随数据集版本更新；本轮改动见 [修改说明_2026-12-13.md](修改说明_2026-12-13.md)。
 
-现有智能体基准大多只对最终答案判分，看不到三件关键的事：工作流长什么样、
-每个节点花了多少资源、计划与执行差在哪里。
+## 这个数据集研究什么
 
-本仓库是一个**可复现、可观测的多步智能体任务基准框架**。每个 episode 在隔离、
-可重置的工作区里，对真实本地软件（SQLite、Git、pytest、MCP 服务、HTTP 工单服务）
-执行任务，并产出四份可回放、可审计的工件。
+本项目构建**智能体复杂任务工作流与时空负载数据集**，研究对象是产业级智能体在处理
+**复杂任务**时产生的工作流及其时空负载特性。这里的“复杂任务”指跨多个工具、多个阶段、
+可能跨天且失败需要重试的任务；最典型的例子是**从零开始完成一篇论文的全部环节**：
+读文献、找代码、装环境、跑实验、失败重试、画图、写稿、改稿、等反馈、提交。
+
+数据集要记录两件事：
+
+1. **工作流**：任务被拆成哪些节点、节点之间怎么依赖、实际执行是否偏离计划、偏离发生在哪一步。
+2. **时空负载**：每个节点的延迟、CPU/GPU/内存、字节数、token 与成本，以及这些量在时间上
+   （阶段、重试、等待）和空间上（本地裸机、云主机、远端工具、网络链路）的分布。
+
+一句话：**不只记录答案对不对，还记录它是怎么做的、每一步花了多少资源。**
+
+## 当前做到哪一步（B1/B2 过渡）
+
+目标场景“论文全流程”跨天、跨工具、失败是常态，直接采集的成本和工程难度都高。
+当前阶段先搭**受控任务底座**，把采集链路、判分、足迹测量和远端工具调用跑通：
+
+- 38 道正式任务：代码修复 31、客服工单 4、数据核对 3；另有 1 道 `fs-001` 冒烟题。
+- 48 个 episode 配置；40 份 canonical `eval.json`（38 道正式任务各 1 份，加 2 份冒烟）。
+- 工具形态覆盖文件、SQLite、Git、pytest、MCP、HTTP 工单服务。
+- 已具备：计划轨、执行轨、节点级足迹、计划/执行对齐、可重置世界、本地/云上分离记账、远端 RTT 统计。
+
+这些任务**不是**“复杂任务”本身，而是复杂任务接入前的测量底座；论文全流程这类复杂任务族
+会在底座稳定后接入（见“下一步”）。
 
 ## 提供什么
 
@@ -30,9 +53,11 @@
   预期输出与成功标准。
 - **执行轨迹**：每次 LLM 调用与工具调用都记入 `trace.jsonl`，包含重试、
   HTTP 尝试、审批决定与错误。
-- **节点级足迹**：每次工具调用的延迟、字节数、CPU、RSS、显存、执行模式与环境哈希；
+- **节点级时空足迹**：每次工具调用的延迟、字节数、CPU、RSS、显存、执行模式与环境哈希；
   测不到的值写 `null`，不写 `0`。
 - **计划 vs 执行**：计划 DAG 与执行 DAG 的节点/边 P/R/F1，以及顺序违规。
+- **远端工具记账**：远端调用单独记 `remote_tool`、`network_path`、`network_rtt_ms`；
+  云上服务端足迹测不到时写 `null`，不与本地资源混记。
 - **可重置世界**：每个任务自带初始工作区，`reset()` 恢复，`snapshot()`
   记录首尾内容摘要。
 
@@ -44,7 +69,8 @@
 | 代码修复 | 31 题：`-001`…`-003`、10 条 QuixBugs、18 条 ClassEval | 小型 git 仓库 + pytest | `git.local`、`pytest.local`、`filesystem.mcp` |
 | 客服工单 | 4 题：`customer-tickets-001`…`-004` | HTTP 工单服务 + 策略库 | `tickets.api`、`approval.local`、`sqlite.local` |
 
-另有 `customer-tickets-004` 专测远端工单端点，不属于九题里程碑。代码修复扩展题
+上表是当前的受控任务底座，不是复杂任务族本身。`customer-tickets-004` 专测远端工单端点，
+2026-12-13 已通过 SSH 隧道完成一次真实云上端到端运行（见“结果”），但不属于九题里程碑。代码修复扩展题
 有两个来源：10 条 QuixBugs 衍生单函数修复题（`code-repair-004`、`-006`、`-008`、
 `-011`、`-014`、`-018`、`-021`、`-025`、`-029`、`-031`），以及 18 条 ClassEval
 类级修复题（`code-repair-101`…`-118`，每题破坏同一个类的 2–3 个方法）。两者都
@@ -76,8 +102,9 @@ copy .env.example .env        # 填 DEEPSEEK_API_KEY
 .venv/Scripts/python.exe scripts/acceptance.py customer-tickets    # 按任务族验收
 ```
 
-产物写入 `code/runs/<任务族>/<episode>/`，含 `workspace/`、`plan.json`、
-`trace.jsonl`、`eval.json`、`run_meta.json`。
+直接跑 `runner.cli run` 时产物写入 `code/runs/<episode_id>/`；跑族验收脚本
+`scripts/acceptance.py` 时写入 `code/runs/<任务族>/<episode_id>/`。两者都含
+`workspace/`、`plan.json`、`trace.jsonl`、`eval.json`、`run_meta.json`。
 
 ## 查看任务 DAG
 
@@ -117,14 +144,34 @@ DAG 是计划模型生成的，不是手写图。`steps` 是节点，`depends_on
 
 31 条扩展族的运行计划均发生偏离；计划关系只作描述，不改变 `eval.status` 或 `eval.score`。
 
+### 远端工具证据：customer-tickets-004（2026-12-13）
+
+一次真实云上端到端运行：本地 Windows runner 通过 SSH 隧道调用云主机上的工单服务，
+使用 `deepseek-flash` 执行、`deepseek-v4-pro` 规划。
+
+- `eval.status=pass`、`score=1.0`；5 条检查全部通过（2 条 `http_state`、3 条
+  `trace_assert`：远端调用、`exec_mode=remote_http`、`authoritative=false`）。
+- 4 次远端 `tool_call`；`network_path=remote_http_via_ssh_tunnel`；RTT `n=4`，
+  min 694.7 ms、p50 1060.5 ms、p90 1284.5 ms、max 1357.9 ms。
+- 计划 4 节点、执行 4 节点，节点 P/R/F1 = 1.0；边 P=0.667 / R=1.0 / F1=0.8；
+  顺序违规 0；`plan_followed=true`。
+- 云上服务端足迹未采集（`remote_server_footprint_null=4`），GPU 显存 4 次均为
+  `null`；总成本 $0.00272。
+- 产物在 `code/runs/customer-tickets-004-remote-tunnel-deepseek-01/`（直接
+  `runner.cli run` 写在顶层；族验收脚本才写 `code/runs/<族>/`）。
+
+这是单次、单模型样本，不能当作稳定性结论；它的意义是证明“本地 runner → 网络 →
+云上真实工具”的端到端测量链路成立。
+
 ## 复现与测量规则
 
 - `null` 表示“没测到”（例如无 NVML 时的显存），不会写成 `0`。
 - 随机性显式记录：`seed_effective=false` 表示 provider 不承诺确定性采样；
   任务结果稳定，工具调用次数不稳定。
 - 本地裸机与云主机分开记：`measurement_location` 区分，云上资源字段为 `null`。
-- 工单服务有本地与远端两种模式；本地回环替身标 `network_path=local_loopback_twin`，
-  不会冒充真实云端。
+- 工单服务有本地与远端两种模式；远端调用标 `remote_tool=true` 并记
+  `network_path`/`network_rtt_ms`，本地回环替身标 `network_path=local_loopback_twin`，
+  不会冒充真实云端；云上服务端足迹测不到就写 `null`。
 - QuixBugs 与 ClassEval 衍生夹具沿用上游 MIT；合成夹具声明 CC-BY-4.0。
 
 ## 目录
@@ -144,8 +191,13 @@ DAG 是计划模型生成的，不是手写图。`steps` 是节点，`depends_on
 
 ## 下一步
 
-- **B2**：数据核对与客服工单扩到 30–50 条（代码修复已有 31 条），加入检查器
-  规则、失败注入与并行运行。
+- **复杂任务试点（主题主线）**：把“从零完成一篇论文”拆成可采集的阶段（文献检索 →
+  仓库/环境 → 实验 → 写作 → 修订 → 提交），先做 1 条端到端 episode，再拆成分阶段
+  任务族；需要长预算、检查点、人工审批与 GPU/云资源记账。
+- **B2 底座扩容**：数据核对与客服工单扩到 30–50 条（代码修复已有 31 条），加入
+  检查器规则、失败注入与并行运行；补第二、第三模型与多 seed。
+- **测量补齐**：FLOPs/GPU 算力、磁盘 IO、网络字节级负载、跨天时间线；把副本评测
+  升级为更强隔离。
 - 代码与文档采用 MIT 许可证（见 LICENSE），数据集范围与限制见 DATA_CARD.md；引用信息待补。
 
 ## 联系方式

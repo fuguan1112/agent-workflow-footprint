@@ -1,30 +1,65 @@
 <div align="center">
 
-# Agent Workflow & Node Footprint Dataset
+# Complex-Task Agent Workflow & Spatiotemporal Load Dataset
 
-**Record not only what an LLM agent answered, but how it planned, what it executed, and what every node cost.**
+**Record not only what an LLM agent answered, but how it planned, what it executed, and what each node cost in time and space.**
 
 [![Python](https://img.shields.io/badge/python-3.12-blue.svg)](https://www.python.org/)
 [![Tests](https://img.shields.io/badge/tests-123%20passed-brightgreen.svg)](#quick-start)
 [![Tasks](https://img.shields.io/badge/tasks-38-9cf.svg)](#task-families)
 [![Milestone](https://img.shields.io/badge/milestone-B1%20accepted-informational.svg)](#results)
 
-[Design (中文)](设计方案.md) · [Runner docs (中文)](code/README.md) · [Week-1 survey (中文)](notes/调研报告_第1周.md)
+[Design (中文)](设计方案.md) · [Runner docs (中文)](code/README.md) · [Data card](DATA_CARD.md) · [Week-1 survey (中文)](notes/调研报告_第1周.md)
 
 </div>
 
 ---
 
-## Why this dataset
+> **Audience:** project viewers (visitors, reviewers, fellow students) and the project owner, Gan Jianbang.
+> This is not the runner manual; see [code/README.md](code/README.md) for setup and execution.
+> **Document type:** public overview, updated with dataset versions. Change note for this round: [修改说明_2026-12-13.md](修改说明_2026-12-13.md).
 
-Agent benchmarks usually score the final answer only. That hides the part this
-project cares about: the shape of the workflow, the cost of each node, and the
-gap between what the agent planned and what it actually did.
+## What this dataset studies
 
-This repository is a **reproducible, observable benchmark harness** for
-multi-step LLM-agent tasks. Every episode runs in an isolated, resettable
-workspace against real local software (SQLite, Git, pytest, MCP servers, an HTTP
-ticket service), and writes four artifacts that can be replayed and audited.
+This project builds a **dataset of complex-task agent workflows and their
+spatiotemporal load**. It studies how production-grade agents work on **complex
+tasks** — tasks that span many tools and stages, may last for days, and whose
+failures are normal. The canonical example is **completing a paper from scratch**:
+reading the literature, finding code, setting up environments, running
+experiments, retrying failures, making figures, drafting, revising, responding
+to feedback, and submitting.
+
+The dataset records two things:
+
+1. **Workflow** — which nodes the task is decomposed into, how they depend on
+   each other, whether execution departs from the plan, and where the first
+   departure happens.
+2. **Spatiotemporal load** — latency, CPU/GPU/memory, bytes, tokens and cost per
+   node, and how these quantities distribute over time (stages, retries,
+   waiting) and space (local bare metal, cloud VM, remote tools, network paths).
+
+In one sentence: **not only whether the answer was right, but how it was
+produced and what each step cost.**
+
+## Where the project stands (B1/B2 transition)
+
+The target scenario — a full paper pipeline — spans days, many tools and frequent
+failures, so collecting it directly is expensive. The current stage builds a
+**controlled task base** that makes the collection, scoring, footprint
+measurement and remote-tool calls work:
+
+- 38 formal tasks: 31 code repair, 4 customer tickets, 3 data reconciliation;
+  plus one `fs-001` smoke task.
+- 48 episode configs and 40 canonical `eval.json` files (one per formal task,
+  plus two smoke runs).
+- Tool forms across files, SQLite, Git, pytest, MCP and an HTTP ticket service.
+- Already in place: plan track, execution trace, node-level footprint,
+  plan/execution alignment, resettable worlds, separate local/cloud accounting,
+  and remote RTT statistics.
+
+These tasks are **not** complex tasks themselves; they are the measurement base
+on which complex tasks will be built. The paper-pipeline family is the next
+mainline (see Roadmap).
 
 ## What it provides
 
@@ -37,6 +72,9 @@ ticket service), and writes four artifacts that can be replayed and audited.
   `null`, never `0`.
 - **Plan-vs-execution analysis** — node/edge precision, recall and F1 between the
   planned DAG and the executed one, plus sequence violations.
+- **Remote-tool accounting** — remote calls carry `remote_tool`, `network_path`
+  and `network_rtt_ms`; unmeasurable server-side footprint is `null`, never
+  mixed with local resource numbers.
 - **Resettable worlds** — each task ships an initial workspace; `reset()`
   restores it and `snapshot()` records a content digest at start and end.
 
@@ -48,8 +86,10 @@ ticket service), and writes four artifacts that can be replayed and audited.
 | Code repair | 31 tasks: `-001`…`-003`, 10 QuixBugs, 18 ClassEval | Small git repositories + pytest suites | `git.local`, `pytest.local`, `filesystem.mcp` |
 | Customer tickets | 4 tasks: `customer-tickets-001`…`-004` | HTTP ticket service + policy SQLite | `tickets.api`, `approval.local`, `sqlite.local` |
 
-A fourth customer-tickets task (`customer-tickets-004`) targets a remote ticket
-endpoint; it is not part of the nine-task milestone. The code-repair extension has
+The table above is the current controlled base, not the complex-task families
+themselves. A fourth customer-tickets task (`customer-tickets-004`) targets a
+remote ticket endpoint and completed one real cloud end-to-end run through an SSH
+tunnel on 2026-12-13 (see Results); it is not part of the nine-task milestone. The code-repair extension has
 two sources: ten QuixBugs-derived single-function repairs
 (`code-repair-004`, `-006`, `-008`, `-011`, `-014`, `-018`, `-021`, `-025`,
 `-029`, `-031`) and eighteen ClassEval class-level repairs (`code-repair-101`…`-118`,
@@ -104,7 +144,8 @@ Accept one whole task family once (fresh workspace per task, no retries):
 # also: data-reconciliation, code-repair
 ```
 
-Outputs go to `code/runs/<family>/<episode>/` and contain `workspace/`,
+A direct `run` writes `code/runs/<episode>/`; `scripts/acceptance.py` writes
+`code/runs/<family>/<episode>/`. Each run directory contains `workspace/`,
 `plan.json`, `trace.jsonl`, `eval.json` and `run_meta.json`.
 
 ## Contracts
@@ -176,6 +217,29 @@ repairs. Each task was run once from a fresh workspace. The family tally is
 All 31 extended-family runs diverged from their plans; plan relation remains
 descriptive and does not change `eval.status` or `eval.score`.
 
+### Remote-tool evidence: customer-tickets-004 (2026-12-13)
+
+One real end-to-end cloud run: a local Windows runner called a ticket service on
+a cloud VM through an SSH tunnel, with `deepseek-flash` executing and
+`deepseek-v4-pro` planning.
+
+- `eval.status=pass`, `score=1.0`; all five checks passed (two `http_state`,
+  three `trace_assert`: remote call, `exec_mode=remote_http`, `authoritative=false`).
+- Four remote `tool_call`s; `network_path=remote_http_via_ssh_tunnel`; RTT
+  `n=4`, min 694.7 ms, p50 1060.5 ms, p90 1284.5 ms, max 1357.9 ms.
+- Four planned and four executed nodes, node P/R/F1 = 1.0; edge P=0.667 /
+  R=1.0 / F1=0.8; zero order violations; `plan_followed=true`.
+- Server-side footprint on the cloud host was not collected
+  (`remote_server_footprint_null=4`); GPU memory was `null` for all four calls;
+  total cost $0.00272.
+- Artifacts: `code/runs/customer-tickets-004-remote-tunnel-deepseek-01/` (a
+  direct `runner.cli run` writes at the top level; the family acceptance script
+  writes `code/runs/<family>/`).
+
+This is a single run with a single model, not a stability claim. Its value is
+that the end-to-end measurement chain — local runner, network, real cloud tool —
+works.
+
 ## Reproducibility rules
 
 - `null` means "not measured" (for example GPU memory without NVML); it is
@@ -186,8 +250,10 @@ descriptive and does not change `eval.status` or `eval.score`.
 - Local bare-metal measurements and cloud-VM runs are kept apart by
   `measurement_location`; cloud runs record resource fields as `null`.
 - The ticket service has two modes: an in-process local service and a remote
-  endpoint (`remote_base_url`). A local loopback twin is labelled
+  endpoint (`remote_base_url`). Remote calls carry `remote_tool=true` plus
+  `network_path`/`network_rtt_ms`; a local loopback twin is labelled
   `network_path=local_loopback_twin` and is never reported as a real cloud.
+  Unmeasurable server-side footprint is `null`.
 
 ## Repository layout
 
@@ -208,9 +274,17 @@ descriptive and does not change `eval.status` or `eval.score`.
 
 ## Roadmap
 
-- **B2** — grow data-reconciliation and customer-tickets to 30–50 tasks (code
-  repair already has 31), add checker rules, failure injection and parallel runs.
-- Public release: finalize the top-level license, add dataset cards and a
+- **Complex-task pilot (mainline)** — decompose "complete a paper from scratch"
+  into measurable stages (literature search → repository/environment →
+  experiments → writing → revision → submission), run one end-to-end episode
+  first, then split it into staged task families. This needs long budgets,
+  checkpoints, human approval and GPU/cloud resource accounting.
+- **B2 base expansion** — grow data-reconciliation and customer-tickets to 30–50
+  tasks (code repair already has 31), add checker rules, failure injection and
+  parallel runs; add second and third models and multiple seeds.
+- **Measurement gaps** — FLOPs/GPU compute, disk I/O, network bytes, multi-day
+  timelines; upgrade the copy-based evaluation to stronger isolation.
+- **Public release** — finalize the top-level license, add dataset cards and a
   citation block.
 
 ## License
