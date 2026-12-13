@@ -15,10 +15,6 @@
 
 ---
 
-> **Audience:** project viewers (visitors, reviewers, fellow students) and the project owner, Gan Jianbang.
-> This is not the runner manual; see [code/README.md](code/README.md) for setup and execution.
-> **Document type:** public overview, updated with dataset versions. Change note for this round: [修改说明_2026-12-13.md](修改说明_2026-12-13.md).
-
 ## What this dataset studies
 
 This project builds a **dataset of complex-task agent workflows and their
@@ -230,8 +226,9 @@ a cloud VM through an SSH tunnel, with `deepseek-flash` executing and
 - Four planned and four executed nodes, node P/R/F1 = 1.0; edge P=0.667 /
   R=1.0 / F1=0.8; zero order violations; `plan_followed=true`.
 - Server-side footprint on the cloud host was not collected
-  (`remote_server_footprint_null=4`); GPU memory was `null` for all four calls;
-  total cost $0.00272.
+  (`remote_server_footprint_null=4`); the host ran in no-GPU mode (no cards were
+  available), so GPU memory was `null` for all four calls. This is an
+  environment limitation, not a sampler failure; total cost $0.00272.
 - Artifacts: `code/runs/customer-tickets-004-remote-tunnel-deepseek-01/` (a
   direct `runner.cli run` writes at the top level; the family acceptance script
   writes `code/runs/<family>/`).
@@ -242,8 +239,8 @@ works.
 
 ## Reproducibility rules
 
-- `null` means "not measured" (for example GPU memory without NVML); it is
-  never coerced to `0`.
+- `null` means "not measured" (for example GPU memory without NVML, or a cloud
+  host in no-GPU mode); it is never coerced to `0`.
 - Seed handling is explicit: `seed_effective=false` means the provider does not
   guarantee deterministic sampling. Task outcomes are stable; exact tool-call
   counts are not.

@@ -15,10 +15,6 @@
 
 ---
 
-> **读者对象**：项目 viewer（外部访客、评审、同学）与项目负责人甘建邦。
-> 这不是运行手册；要装环境、跑 episode、改 runner，请看 [code/README.md](code/README.md)。
-> **文档性质**：公开说明，随数据集版本更新；本轮改动见 [修改说明_2026-12-13.md](修改说明_2026-12-13.md)。
-
 ## 这个数据集研究什么
 
 本项目构建**智能体复杂任务工作流与时空负载数据集**，研究对象是产业级智能体在处理
@@ -155,8 +151,9 @@ DAG 是计划模型生成的，不是手写图。`steps` 是节点，`depends_on
   min 694.7 ms、p50 1060.5 ms、p90 1284.5 ms、max 1357.9 ms。
 - 计划 4 节点、执行 4 节点，节点 P/R/F1 = 1.0；边 P=0.667 / R=1.0 / F1=0.8；
   顺序违规 0；`plan_followed=true`。
-- 云上服务端足迹未采集（`remote_server_footprint_null=4`），GPU 显存 4 次均为
-  `null`；总成本 $0.00272。
+- 云上服务端足迹未采集（`remote_server_footprint_null=4`）；本次云主机为无卡模式
+  （抢不到 GPU），GPU 显存 4 次均为 `null`，属环境未提供，不是采样失败；总成本
+  $0.00272。
 - 产物在 `code/runs/customer-tickets-004-remote-tunnel-deepseek-01/`（直接
   `runner.cli run` 写在顶层；族验收脚本才写 `code/runs/<族>/`）。
 
@@ -165,7 +162,7 @@ DAG 是计划模型生成的，不是手写图。`steps` 是节点，`depends_on
 
 ## 复现与测量规则
 
-- `null` 表示“没测到”（例如无 NVML 时的显存），不会写成 `0`。
+- `null` 表示“没测到”（例如无 NVML 时的显存，或云主机为无卡模式），不会写成 `0`。
 - 随机性显式记录：`seed_effective=false` 表示 provider 不承诺确定性采样；
   任务结果稳定，工具调用次数不稳定。
 - 本地裸机与云主机分开记：`measurement_location` 区分，云上资源字段为 `null`。
