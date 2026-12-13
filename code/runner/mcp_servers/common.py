@@ -14,6 +14,17 @@ from typing import Any
 from runner.tools import ToolAdapter
 
 
+def _configure_utf8_stdio() -> None:
+    """Make the JSON-RPC pipe independent of the Windows locale code page."""
+    for stream in (sys.stdin, sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if callable(reconfigure):
+            try:
+                reconfigure(encoding="utf-8")
+            except (ValueError, OSError):
+                pass
+
+
 def _write(payload: dict[str, Any]) -> None:
     sys.stdout.write(json.dumps(payload, ensure_ascii=False) + "\n")
     sys.stdout.flush()
@@ -31,6 +42,7 @@ def serve(
     description: str,
     input_schema: dict[str, Any],
 ) -> None:
+    _configure_utf8_stdio()
     for raw in sys.stdin:
         line = raw.strip()
         if not line:

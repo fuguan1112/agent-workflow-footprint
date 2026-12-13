@@ -5,7 +5,7 @@
 **不只记录智能体答了什么，还记录它怎么计划、实际执行了什么，以及每个节点在时间和空间上花了多少资源。**
 
 [![Python](https://img.shields.io/badge/python-3.12-blue.svg)](https://www.python.org/)
-[![测试](https://img.shields.io/badge/tests-123%20passed-brightgreen.svg)](#快速开始)
+[![测试](https://img.shields.io/badge/tests-132%20passed-brightgreen.svg)](#快速开始)
 [![任务](https://img.shields.io/badge/tasks-38-9cf.svg)](#任务族)
 [![里程碑](https://img.shields.io/badge/milestone-B1%20accepted-informational.svg)](#结果)
 
@@ -28,7 +28,7 @@
 2. **时空负载**：每个节点的延迟、CPU/GPU/内存、字节数、token 与成本，以及这些量在时间上
    （阶段、重试、等待）和空间上（本地裸机、云主机、远端工具、网络链路）的分布。
 
-一句话：**不只记录答案对不对，还记录它是怎么做的、每一步花了多少资源。**
+核心口径：**不只记录答案对不对，还记录它是怎么做的、每一步花了多少资源。**
 
 ## 当前做到哪一步（B1/B2 过渡）
 
@@ -36,12 +36,17 @@
 当前阶段先搭**受控任务底座**，把采集链路、判分、足迹测量和远端工具调用跑通：
 
 - 38 道正式任务：代码修复 31、客服工单 4、数据核对 3；另有 1 道 `fs-001` 冒烟题。
-- 48 个 episode 配置；40 份 canonical `eval.json`（38 道正式任务各 1 份，加 2 份冒烟）。
+- 53 个 episode 配置（48 个基础配置 + 5 个 L1 试点配置）；40 份 canonical `eval.json`
+  （38 道正式任务各 1 份，加 2 份冒烟）。
 - 工具形态覆盖文件、SQLite、Git、pytest、MCP、HTTP 工单服务。
 - 已具备：计划轨、执行轨、节点级足迹、计划/执行对齐、可重置世界、本地/云上分离记账、远端 RTT 统计。
+- 复杂任务试点 L1 已跑通：`l1-penguins-001` 要求从数据检查、统计分析、作图到六节报告
+  一次完成，中途经过一个人工门；`deepseek-flash` 在 800k token 预算下，seed 0 与 seed 1
+  两次都通过全部 33 项检查（1.0），4 个阶段均闭合；两次 token 为 355,516 与 272,639，
+  说明同一任务内的轨迹方差已经可见。
 
-这些任务**不是**“复杂任务”本身，而是复杂任务接入前的测量底座；论文全流程这类复杂任务族
-会在底座稳定后接入（见“下一步”）。
+这些受控任务**不是**“复杂任务”本身，而是复杂任务接入前的测量底座。复杂任务族已经开始
+接入：L1（小时级、4 阶段、1 个人工门）先跑通，L2（论文全流程）随后（见“下一步”）。
 
 ## 提供什么
 
@@ -94,7 +99,7 @@ python -m venv .venv
 .venv/Scripts/python.exe -m pip install -r requirements.txt
 copy .env.example .env        # 填 DEEPSEEK_API_KEY
 .venv/Scripts/python.exe -m runner.cli run --episode episodes/customer-tickets-001-deepseek-02.yaml --force
-.venv/Scripts/python.exe -m unittest discover -s tests -v          # 123 条
+.venv/Scripts/python.exe -m unittest discover -s tests -v          # 132 条
 .venv/Scripts/python.exe scripts/acceptance.py customer-tickets    # 按任务族验收
 ```
 

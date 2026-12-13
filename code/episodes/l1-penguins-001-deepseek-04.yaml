@@ -1,0 +1,43 @@
+{
+  "episode_id": "l1-penguins-001-deepseek-04",
+  "task": "tasks/l1-penguins-001/task.json",
+  "agent": {
+    "kind": "openai",
+    "model": "deepseek-flash",
+    "base_url": "https://api.deepseek.com",
+    "api_key_env": "DEEPSEEK_API_KEY",
+    "temperature": 0.2,
+    "max_tokens": 8192
+  },
+  "planner": {
+    "enabled": true,
+    "provider": "deepseek",
+    "model": "deepseek-v4-pro",
+    "base_url": "https://api.deepseek.com",
+    "api_key_env": "DEEPSEEK_API_KEY",
+    "temperature": 0.2,
+    "max_tokens": 100000,
+    "timeout_s": 120
+  },
+  "limits": {
+    "max_steps": 60,
+    "max_tool_calls": 80,
+    "max_tokens": 800000,
+    "max_usd": 0.5
+  },
+  "pricing": {
+    "input_per_1m": 0.28,
+    "output_per_1m": 0.42
+  },
+  "sampling": {
+    "hz": 50
+  },
+  "tools": [
+    "filesystem.mcp",
+    "python.local",
+    "stage.mark",
+    "gate.request"
+  ],
+  "seed": 1,
+  "parallelism": 1
+}

@@ -105,6 +105,41 @@ episode 的 `host` 配置；在 AutoDL 上跑时设成 `cloud_vm`，资源字段
 总时长和逐 stage 明细。人工门的 `gate_wait_ms` 单独记；工具 `latency_ms` 也包含这段等待，
 分析时用 `gate_wait_ms` 区分“等人”和“工具本身慢”。
 
+## 复杂任务试点 L1：`l1-penguins-001`
+
+任务：复现 Gorman et al. (2014) 的 Palmer Penguins 描述性形态测量，输出
+`analysis/results.json`、`figures/body_mass_by_species_sex.svg` 和六节
+`report/report.md`。任务合同固定 4 个阶段（`data_check` / `analysis` / `figure` / `report`）
+和 1 个人工门（`pi_review`），共 33 项检查。
+
+```powershell
+# 不需要 API key：验证任务合同、阶段、人工门和判分链路
+.venv\Scripts\python.exe -m runner.cli run --episode episodes/l1-penguins-001-scripted.yaml --force
+
+# 真实模型：另开一个终端，在 gate 打开后批准
+.venv\Scripts\python.exe -m runner.cli run --episode episodes/l1-penguins-001-deepseek-04.yaml --force
+.venv\Scripts\python.exe scripts\approve_gate.py runs\l1-penguins-001-deepseek-04 ^
+    --gate-id pi_review --decision approve --by <operator> --note "checked"
+```
+
+2026-12-13 的预算阶梯（同一任务、`deepseek-flash`、`deepseek-v4-pro` 计划轨）：
+
+- 200k token：`budget_exhausted`，score 0.5294，只完成 results。
+- 500k token：`budget_exhausted`，score 0.7619，results + SVG 完成，report 未开始。
+- 800k token + `agent.max_tokens=8192`：`submitted`，score 1.0，35 步 / 34 次工具 /
+  26 次 LLM / 355,516 token / $0.1104；4 个 stage 全闭合，人工门等待 70.0 秒。
+- 同一预算、seed=1：`submitted`，score 1.0，30 步 / 29 次工具 / 21 次 LLM /
+  272,639 token / $0.0821；4 个 stage 全闭合，人工门等待 24.1 秒；只剩 1 次
+  `python.local` 漏 `op` 的 policy 错误，UTF-8 错误未再出现。
+
+两个 seed 都通过，但 token 相差约 30%（355,516 vs 272,639），执行节点 34 vs 29，
+计划边 F1 0.0588 vs 0.0；同一任务内的轨迹方差已经可见，不能把单次运行当成稳定值。
+
+这次运行也暴露了两个可测的失败模式：模型写超大脚本时，单次 completion 的 2048 token
+上限会把 tool call 参数截断成 `{"_raw": ...}`；以及 MCP stdio 在 Windows 默认代码页下
+遇到 `−`（U+2212）会报 `UnicodeEncodeError`。前者用 `agent.max_tokens=8192` 缓解，
+后者已在 `McpToolAdapter` / `mcp_servers/common.py` 固定为 UTF-8，并加了回归测试。
+
 ## 路径、状态与复现
 
 - `episode_id` 只接受普通名字：含 `/`、`\`、`..`、Windows 保留名（`CON`/`NUL`/`COM1` 等）会直接报错，不会拼出 `runs/` 之外的目录。
@@ -158,7 +193,7 @@ code/
   runner/           # 编排器 / agent / tools / observe / eval
   tasks/            # 任务合同 + 初始 workspace（L0 三族 38 题 + 复杂任务试点）
   episodes/         # 运行配置（scripted / deepseek）+ 脚本化动作
-  tests/            # 冒烟、mocked OpenAI、工具、策略、服务生命周期、远端、阶段/人工门（131 条）
+  tests/            # 冒烟、mocked OpenAI、工具、策略、服务生命周期、远端、阶段/人工门（132 条）
   scripts/          # 按任务族验收、审计、DAG 查看
   .vscode/          # 解释器与编码设置
   requirements.txt

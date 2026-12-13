@@ -5,7 +5,7 @@
 **Record not only what an LLM agent answered, but how it planned, what it executed, and what each node cost in time and space.**
 
 [![Python](https://img.shields.io/badge/python-3.12-blue.svg)](https://www.python.org/)
-[![Tests](https://img.shields.io/badge/tests-123%20passed-brightgreen.svg)](#quick-start)
+[![Tests](https://img.shields.io/badge/tests-132%20passed-brightgreen.svg)](#quick-start)
 [![Tasks](https://img.shields.io/badge/tasks-38-9cf.svg)](#task-families)
 [![Milestone](https://img.shields.io/badge/milestone-B1%20accepted-informational.svg)](#results)
 
@@ -34,7 +34,7 @@ The dataset records two things:
    node, and how these quantities distribute over time (stages, retries,
    waiting) and space (local bare metal, cloud VM, remote tools, network paths).
 
-In one sentence: **not only whether the answer was right, but how it was
+In short: **not only whether the answer was right, but how it was
 produced and what each step cost.**
 
 ## Where the project stands (B1/B2 transition)
@@ -46,16 +46,21 @@ measurement and remote-tool calls work:
 
 - 38 formal tasks: 31 code repair, 4 customer tickets, 3 data reconciliation;
   plus one `fs-001` smoke task.
-- 48 episode configs and 40 canonical `eval.json` files (one per formal task,
-  plus two smoke runs).
+- 53 episode configs (48 base + 5 L1 pilot) and 40 canonical `eval.json` files
+  (one per formal task, plus two smoke runs).
 - Tool forms across files, SQLite, Git, pytest, MCP and an HTTP ticket service.
 - Already in place: plan track, execution trace, node-level footprint,
   plan/execution alignment, resettable worlds, separate local/cloud accounting,
   and remote RTT statistics.
+- An L1 complex-task pilot is now end-to-end: `l1-penguins-001` asks for data
+  checks, statistics, a figure and a six-section report in one run, with one
+  human gate; two `deepseek-flash` seeds both passed all 33 checks (1.0) under
+  an 800k-token budget, with all four stages closed. The two runs used 355,516
+  and 272,639 tokens, so within-task trajectory variance is already visible.
 
-These tasks are **not** complex tasks themselves; they are the measurement base
-on which complex tasks will be built. The paper-pipeline family is the next
-mainline (see Roadmap).
+These controlled tasks are **not** complex tasks themselves; they are the
+measurement base. Complex-task families have started: L1 (hours, four stages,
+one human gate) is running, and L2 (full paper pipeline) follows (see Roadmap).
 
 ## What it provides
 
@@ -81,6 +86,7 @@ mainline (see Roadmap).
 | Data reconciliation | `dr-001`, `data-reconciliation-002`, `-003` | SQLite ledgers + CSV exports | `sqlite`, `sqlite.local`, `sqlite.mcp`, `fs`, `filesystem.mcp` |
 | Code repair | 31 tasks: `-001`…`-003`, 10 QuixBugs, 18 ClassEval | Small git repositories + pytest suites | `git.local`, `pytest.local`, `filesystem.mcp` |
 | Customer tickets | 4 tasks: `customer-tickets-001`…`-004` | HTTP ticket service + policy SQLite | `tickets.api`, `approval.local`, `sqlite.local` |
+| Complex-task pilot (L1) | `l1-penguins-001` | Palmer Penguins data + paper assets + report skeleton | `filesystem.mcp`, `python.local`, `stage.mark`, `gate.request` |
 
 The table above is the current controlled base, not the complex-task families
 themselves. A fourth customer-tickets task (`customer-tickets-004`) targets a
@@ -127,7 +133,7 @@ Run one episode:
 .venv/Scripts/python.exe -m runner.cli run --episode episodes/customer-tickets-001-deepseek-02.yaml --force
 ```
 
-Run the test suite (123 tests):
+Run the test suite (132 tests):
 
 ```bash
 .venv/Scripts/python.exe -m unittest discover -s tests -v

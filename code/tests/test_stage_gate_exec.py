@@ -30,6 +30,25 @@ def working_dir(name: str):
 
 
 class ExecutionToolTest(unittest.TestCase):
+    def test_filesystem_mcp_roundtrips_unicode_minus(self) -> None:
+        with working_dir(self._testMethodName) as tmp:
+            workspace = Path(tmp) / "workspace"
+            registry = build_registry(workspace, None, ["filesystem.mcp"])
+            try:
+                tools = ToolRuntime(workspace, registry=registry)
+                content = "mean body mass: 674.65 g \u2212 reference\n"
+                write = tools.call("filesystem.mcp", {
+                    "op": "write", "path": "report/report.md", "content": content,
+                })
+                self.assertEqual(write.status, "ok", write.error)
+                read = tools.call("filesystem.mcp", {
+                    "op": "read", "path": "report/report.md",
+                })
+                self.assertEqual(read.status, "ok", read.error)
+                self.assertEqual(read.content, content)
+            finally:
+                registry.close()
+
     def test_python_inline_writes_workspace_file(self) -> None:
         with working_dir(self._testMethodName) as tmp:
             workspace = Path(tmp) / "workspace"
