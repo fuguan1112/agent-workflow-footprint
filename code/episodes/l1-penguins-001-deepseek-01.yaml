@@ -19,10 +19,10 @@
     "timeout_s": 120
   },
   "limits": {
-    "max_steps": 40,
-    "max_tool_calls": 60,
-    "max_tokens": 200000,
-    "max_usd": 0.12
+    "max_steps": 80,
+    "max_tool_calls": 100,
+    "max_tokens": 1200000,
+    "max_usd": 0.60
   },
   "pricing": {
     "input_per_1m": 0.28,

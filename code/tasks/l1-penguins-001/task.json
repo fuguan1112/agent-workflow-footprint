@@ -297,10 +297,10 @@
     }
   ],
   "budget": {
-    "max_steps": 60,
-    "max_tool_calls": 80,
-    "max_tokens": 800000,
-    "max_usd": 0.5
+    "max_steps": 80,
+    "max_tool_calls": 100,
+    "max_tokens": 1200000,
+    "max_usd": 0.6
   },
   "source": "palmerpenguins",
   "license": "CC0-1.0",
