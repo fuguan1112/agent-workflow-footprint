@@ -59,8 +59,10 @@ measurement and remote-tool calls work:
   and 272,639 tokens, so within-task trajectory variance is already visible.
 
 These controlled tasks are **not** complex tasks themselves; they are the
-measurement base. Complex-task families have started: L1 (hours, four stages,
-one human gate) is running, and L2 (full paper pipeline) follows (see Roadmap).
+measurement base. Complex-task families have started: L1 (four stages, one
+human gate) is running; its actual wall-clock is about 1.5–3 minutes, so it
+validates workflow shape, not hours-long load. L2 (full paper pipeline) follows
+(see Roadmap).
 
 ## What it provides
 

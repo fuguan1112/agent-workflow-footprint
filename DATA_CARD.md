@@ -39,7 +39,7 @@
 
 每条任务包含 `task.json`（提示、工具白名单、预算、success_check、初始状态）、`initial/` 初始世界，以及 `episodes/` 中一条或多条运行配置。success_check 由 9 类程序化检查器组合而成：file_exists、file_equals、json_equals、contains、sql_assert、http_state、trace_assert、pytest、python。
 
-38 条正式任务为分钟级受控任务；L1 试点为小时级、4 阶段、1 人工门，已跑通。跨天且失败需重试的 L2 论文全流程尚未纳入。
+38 条正式任务为分钟级受控任务；L1 试点为 4 阶段 + 1 人工门，单次实际执行约 1.5–3 分钟，尚未形成小时级负载。跨天且失败需重试的 L2 论文全流程尚未纳入。
 
 ## 4. 采集与测量口径
 
