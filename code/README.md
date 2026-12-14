@@ -111,7 +111,12 @@ episode 的 `host` 配置；在 AutoDL 上跑时设成 `cloud_vm`，资源字段
 总时长和逐 stage 明细。人工门的 `gate_wait_ms` 单独记；工具 `latency_ms` 也包含这段等待，
 分析时用 `gate_wait_ms` 区分“等人”和“工具本身慢”。
 
-## 复杂任务试点 L1：`l1-penguins-001`
+## 复杂任务试点 L1：8 道题
+
+8 道题 = 4 道实证分析（penguins/iris/wine/gapminder）+ 4 道 SWE（l1-swe-001..004）；
+每道 4 阶段 + 1 个人工门。S1–S5 已补齐工具池 profile、请求级 trace、0/5/20/40 校准与
+12 组声明差分探针；产物在 `runs/_calibration/`，运行脚本为 `scripts/calibrate_tools.py`
+与 `scripts/probe_tool_differential.py`。以下以 `l1-penguins-001` 为例。
 
 任务：复现 Gorman et al. (2014) 的 Palmer Penguins 描述性形态测量，输出
 `analysis/results.json`、`figures/body_mass_by_species_sex.svg` 和六节
@@ -208,7 +213,7 @@ code/
   runner/           # 编排器 / agent / tools / observe / eval
   tasks/            # 任务合同 + 初始 workspace（L0 三族 38 题 + 复杂任务试点）
   episodes/         # 运行配置（scripted / deepseek）+ 脚本化动作
-  tests/            # 冒烟、mocked OpenAI、工具、策略、服务生命周期、远端、阶段/人工门（143 条）
+  tests/            # 冒烟、mocked OpenAI、工具、策略、服务生命周期、远端、阶段/人工门、S1–S5（162 条）
   scripts/          # 按任务族验收、审计、DAG 查看
   .vscode/          # 解释器与编码设置
   requirements.txt

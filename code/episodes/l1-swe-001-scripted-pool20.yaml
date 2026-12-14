@@ -1,0 +1,24 @@
+{
+  "episode_id": "l1-swe-001-scripted-pool20",
+  "task": "tasks/l1-swe-001/task.json",
+  "agent": {
+    "kind": "scripted",
+    "script": "episodes/l1-swe-001.script.json"
+  },
+  "tool_profile": "pool20",
+  "limits": {
+    "max_steps": 40,
+    "max_tool_calls": 60,
+    "max_tokens": 0,
+    "max_usd": 0.0
+  },
+  "tools": [
+    "filesystem.mcp",
+    "git.local",
+    "pytest.local",
+    "python.local",
+    "stage.mark"
+  ],
+  "seed": 0,
+  "parallelism": 1
+}

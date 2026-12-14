@@ -1,0 +1,23 @@
+{
+  "episode_id": "l1-iris-001-scripted-pool40",
+  "task": "tasks/l1-iris-001/task.json",
+  "agent": {
+    "kind": "scripted",
+    "script": "episodes/l1-iris-001.script.json"
+  },
+  "tool_profile": "pool40",
+  "limits": {
+    "max_steps": 40,
+    "max_tool_calls": 60,
+    "max_tokens": 0,
+    "max_usd": 0.0
+  },
+  "tools": [
+    "filesystem.mcp",
+    "python.local",
+    "stage.mark",
+    "gate.request"
+  ],
+  "seed": 0,
+  "parallelism": 1
+}

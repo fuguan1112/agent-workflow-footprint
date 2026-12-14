@@ -5,7 +5,7 @@
 **Record not only what an LLM agent answered, but how it planned, what it executed, and what each node cost in time and space.**
 
 [![Python](https://img.shields.io/badge/python-3.12-blue.svg)](https://www.python.org/)
-[![Tests](https://img.shields.io/badge/tests-132%20passed-brightgreen.svg)](#quick-start)
+[![Tests](https://img.shields.io/badge/tests-162%20passed-brightgreen.svg)](#quick-start)
 [![Tasks](https://img.shields.io/badge/tasks-38-9cf.svg)](#task-families)
 [![Milestone](https://img.shields.io/badge/milestone-B1%20accepted-informational.svg)](#results)
 
@@ -46,21 +46,22 @@ measurement and remote-tool calls work:
 
 - 38 formal tasks: 31 code repair, 4 customer tickets, 3 data reconciliation;
   plus one `fs-001` smoke task.
-- 53 episode configs (48 base + 5 L1 pilot) and 40 canonical `eval.json` files
-  (one per formal task, plus two smoke runs).
+- 64 episode configs (48 base + 16 L1: 12 scripted + 4 deepseek Penguins) and
+  40 canonical `eval.json` files (one per formal task, plus two smoke runs).
 - Tool forms across files, SQLite, Git, pytest, MCP and an HTTP ticket service.
 - Already in place: plan track, execution trace, node-level footprint,
   plan/execution alignment, resettable worlds, separate local/cloud accounting,
   and remote RTT statistics.
-- An L1 complex-task pilot is now end-to-end: `l1-penguins-001` asks for data
-  checks, statistics, a figure and a six-section report in one run, with one
-  human gate; two `deepseek-flash` seeds both passed all 33 checks (1.0) under
-  an 800k-token budget, with all four stages closed. The two runs used 355,516
-  and 272,639 tokens, so within-task trajectory variance is already visible.
+- The L1 complex-task pilot now has 8 tasks: 4 empirical-analysis tasks
+  (penguins/iris/wine/gapminder) and 4 SWE tasks, each with four stages and one
+  human gate; there are 16 L1 episode configs (12 scripted + 4 deepseek
+  Penguins). The five older-protocol Penguins runs all passed 33 checks (1.0);
+  the task was later extended to 37 checks and not rerun. S1–S5 cover the tool
+  profile, request-level trace, 0/5/20/40 calibration and 12 differential probes.
 
 These controlled tasks are **not** complex tasks themselves; they are the
 measurement base. Complex-task families have started: L1 (four stages, one
-human gate) is running; its actual wall-clock is about 1.5–3 minutes, so it
+human gate) is running; its actual wall-clock is about 0.5–1.5 minutes, so it
 validates workflow shape, not hours-long load. L2 (full paper pipeline) follows
 (see Roadmap).
 
@@ -88,7 +89,7 @@ validates workflow shape, not hours-long load. L2 (full paper pipeline) follows
 | Data reconciliation | `dr-001`, `data-reconciliation-002`, `-003` | SQLite ledgers + CSV exports | `sqlite`, `sqlite.local`, `sqlite.mcp`, `fs`, `filesystem.mcp` |
 | Code repair | 31 tasks: `-001`…`-003`, 10 QuixBugs, 18 ClassEval | Small git repositories + pytest suites | `git.local`, `pytest.local`, `filesystem.mcp` |
 | Customer tickets | 4 tasks: `customer-tickets-001`…`-004` | HTTP ticket service + policy SQLite | `tickets.api`, `approval.local`, `sqlite.local` |
-| Complex-task pilot (L1) | `l1-penguins-001` | Palmer Penguins data + paper assets + report skeleton | `filesystem.mcp`, `python.local`, `stage.mark`, `gate.request` |
+| Complex-task pilot (L1) | 8 tasks: 4 empirical analysis + 4 SWE | Data/paper assets/report skeleton or small repos | `filesystem.mcp`, `python.local`, `stage.mark`, `gate.request`, `git.local`, `pytest.local` |
 
 The table above is the current controlled base, not the complex-task families
 themselves. A fourth customer-tickets task (`customer-tickets-004`) targets a
@@ -135,7 +136,7 @@ Run one episode:
 .venv/Scripts/python.exe -m runner.cli run --episode episodes/customer-tickets-001-deepseek-02.yaml --force
 ```
 
-Run the test suite (132 tests):
+Run the test suite (162 tests):
 
 ```bash
 .venv/Scripts/python.exe -m unittest discover -s tests -v

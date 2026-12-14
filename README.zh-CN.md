@@ -5,7 +5,7 @@
 **不只记录智能体答了什么，还记录它怎么计划、实际执行了什么，以及每个节点在时间和空间上花了多少资源。**
 
 [![Python](https://img.shields.io/badge/python-3.12-blue.svg)](https://www.python.org/)
-[![测试](https://img.shields.io/badge/tests-132%20passed-brightgreen.svg)](#快速开始)
+[![测试](https://img.shields.io/badge/tests-162%20passed-brightgreen.svg)](#快速开始)
 [![任务](https://img.shields.io/badge/tasks-38-9cf.svg)](#任务族)
 [![里程碑](https://img.shields.io/badge/milestone-B1%20accepted-informational.svg)](#结果)
 
@@ -36,17 +36,17 @@
 当前阶段先搭**受控任务底座**，把采集链路、判分、足迹测量和远端工具调用跑通：
 
 - 38 道正式任务：代码修复 31、客服工单 4、数据核对 3；另有 1 道 `fs-001` 冒烟题。
-- 53 个 episode 配置（48 个基础配置 + 5 个 L1 试点配置）；40 份 canonical `eval.json`
+- 64 个 episode 配置（48 个基础配置 + 16 个 L1 配置：12 scripted + 4 deepseek Penguins）；40 份 canonical `eval.json`
   （38 道正式任务各 1 份，加 2 份冒烟）。
 - 工具形态覆盖文件、SQLite、Git、pytest、MCP、HTTP 工单服务。
 - 已具备：计划轨、执行轨、节点级足迹、计划/执行对齐、可重置世界、本地/云上分离记账、远端 RTT 统计。
-- 复杂任务试点 L1 已跑通：`l1-penguins-001` 要求从数据检查、统计分析、作图到六节报告
-  一次完成，中途经过一个人工门；`deepseek-flash` 在 800k token 预算下，seed 0 与 seed 1
-  两次都通过全部 33 项检查（1.0），4 个阶段均闭合；两次 token 为 355,516 与 272,639，
-  说明同一任务内的轨迹方差已经可见。
+- 复杂任务试点 L1 已补齐 8 道题：4 道实证分析（penguins/iris/wine/gapminder）与 4 道 SWE，
+  每道 4 阶段、1 个人工门；共 16 个 L1 episode 配置（12 scripted + 4 deepseek Penguins）。
+  Penguins 的 5 条旧协议运行全部通过 33 项检查（1.0），随后任务改为 37 项检查但尚未重跑；
+  S1–S5 已具备工具池 profile、请求级 trace、0/5/20/40 校准与 12 组声明差分探针。
 
 这些受控任务**不是**“复杂任务”本身，而是复杂任务接入前的测量底座。复杂任务族已经开始
-接入：L1（4 阶段、1 个人工门）先跑通；单次实际执行约 1.5–3 分钟，尚未形成小时级负载，L2（论文全流程）随后（见“下一步”）。
+接入：L1（4 阶段、1 个人工门）先跑通；单次实际执行约 0.5–1.5 分钟，仍小于小时级负载，L2（论文全流程）随后（见“下一步”）。
 
 ## 提供什么
 
@@ -69,6 +69,7 @@
 | 数据核对 | `dr-001`、`data-reconciliation-002`、`-003` | SQLite 账本 + CSV 导出 | `sqlite`、`sqlite.local`、`sqlite.mcp`、`fs`、`filesystem.mcp` |
 | 代码修复 | 31 题：`-001`…`-003`、10 条 QuixBugs、18 条 ClassEval | 小型 git 仓库 + pytest | `git.local`、`pytest.local`、`filesystem.mcp` |
 | 客服工单 | 4 题：`customer-tickets-001`…`-004` | HTTP 工单服务 + 策略库 | `tickets.api`、`approval.local`、`sqlite.local` |
+| 复杂任务试点 L1 | 8 题：4 实证分析 + 4 SWE | 数据/论文材料/报告骨架或小型仓库 | `filesystem.mcp`、`python.local`、`stage.mark`、`gate.request`、`git.local`、`pytest.local` |
 
 上表是当前的受控任务底座，不是复杂任务族本身。`customer-tickets-004` 专测远端工单端点，
 2026-12-13 已通过 SSH 隧道完成一次真实云上端到端运行（见“结果”），但不属于九题里程碑。代码修复扩展题
@@ -99,7 +100,7 @@ python -m venv .venv
 .venv/Scripts/python.exe -m pip install -r requirements.txt
 copy .env.example .env        # 填 DEEPSEEK_API_KEY
 .venv/Scripts/python.exe -m runner.cli run --episode episodes/customer-tickets-001-deepseek-02.yaml --force
-.venv/Scripts/python.exe -m unittest discover -s tests -v          # 132 条
+.venv/Scripts/python.exe -m unittest discover -s tests -v          # 162 条
 .venv/Scripts/python.exe scripts/acceptance.py customer-tickets    # 按任务族验收
 ```
 
