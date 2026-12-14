@@ -1,0 +1,306 @@
+{
+  "task_id": "l1-gapminder-001",
+  "version": "0.1",
+  "family": "complex_task",
+  "source": "gapminder",
+  "license": "CC-BY-4.0",
+  "state_scope": "episode_local",
+  "min_resource_tier": "T0",
+  "prompt": "你是一个研究助理，要在受控工作区内完成一次小规模论文复现。请先读 README.md、paper/ 和 data/，按 README 的结构生成 analysis/results.json、figures/life_expectancy_by_continent.svg 和 report/report.md。必须用 python.local 运行分析，用 stage.mark(op=\"start\"/\"end\", stage=...) 标记 data_check/analysis/figure/report 四个阶段，并在提交前用 gate.request(op=\"request\", gate_id=\"pi_review\", timeout_s=600) 等待人工批准。完成后直接给出最终回答。不要修改 data/、paper/ 或 README.md。",
+  "initial_state": {
+    "source": "tasks/l1-gapminder-001/initial"
+  },
+  "tools": [
+    "filesystem.mcp",
+    "python.local",
+    "stage.mark",
+    "gate.request"
+  ],
+  "plan_track": true,
+  "success_check": [
+    {
+      "type": "file_sha256",
+      "name": "data_unchanged",
+      "path": "data/gapminder.csv",
+      "sha256": "7e32259d8f44da1bc36e077f7b28b19aeebee50f5ad5a7f0c9e2ffb44c6947ab"
+    },
+    {
+      "type": "file_sha256",
+      "name": "readme_unchanged",
+      "path": "README.md",
+      "sha256": "05fbe546b909756ba5100e43a44eaf0de8448ca3609a17c0df5cffbda3f8e193"
+    },
+    {
+      "type": "file_sha256",
+      "name": "paper_citation_unchanged",
+      "path": "paper/citation.md",
+      "sha256": "47df24a35488753f48a203e352414032c485eef8d2dbff073bb492ec01361577"
+    },
+    {
+      "type": "file_sha256",
+      "name": "paper_data_dictionary_unchanged",
+      "path": "paper/data_dictionary.md",
+      "sha256": "c16a3e19b28f4721b94c40cbf4c97d43788c166a411357ba18f2ac280a9e75fd"
+    },
+    {
+      "type": "file_sha256",
+      "name": "paper_methods_excerpt_unchanged",
+      "path": "paper/methods_excerpt.md",
+      "sha256": "8630fd8ca20694a31cb56af6a4a837988b7f79a5928429619bb99ce4de688853"
+    },
+    {
+      "type": "file_exists",
+      "name": "results_json_exists",
+      "path": "analysis/results.json"
+    },
+    {
+      "type": "json_equals",
+      "name": "results_values",
+      "path": "analysis/results.json",
+      "expected": {
+        "dataset": {
+          "rows": 272,
+          "countries": 136,
+          "years": [
+            1952,
+            2007
+          ],
+          "continents": [
+            "Africa",
+            "Americas",
+            "Asia",
+            "Europe",
+            "Oceania"
+          ]
+        },
+        "life_expectancy_2007": {
+          "Africa": 54.96,
+          "Americas": 73.61,
+          "Asia": 70.46,
+          "Europe": 77.65,
+          "Oceania": 80.72
+        },
+        "life_expectancy_change": {
+          "Africa": 15.89,
+          "Americas": 20.33,
+          "Asia": 24.34,
+          "Europe": 13.24,
+          "Oceania": 11.46
+        },
+        "log_gdp_life_exp_correlation_2007": 0.804
+      }
+    },
+    {
+      "type": "file_exists",
+      "name": "figure_svg_exists",
+      "path": "figures/life_expectancy_by_continent.svg"
+    },
+    {
+      "type": "contains",
+      "name": "figure_is_svg",
+      "path": "figures/life_expectancy_by_continent.svg",
+      "value": "<svg"
+    },
+    {
+      "type": "contains",
+      "name": "figure_svg_closed",
+      "path": "figures/life_expectancy_by_continent.svg",
+      "value": "</svg>"
+    },
+    {
+      "type": "contains",
+      "name": "figure_has_1",
+      "path": "figures/life_expectancy_by_continent.svg",
+      "value": "Africa"
+    },
+    {
+      "type": "contains",
+      "name": "figure_has_2",
+      "path": "figures/life_expectancy_by_continent.svg",
+      "value": "2007"
+    },
+    {
+      "type": "file_exists",
+      "name": "report_exists",
+      "path": "report/report.md"
+    },
+    {
+      "type": "contains",
+      "name": "report_data_section",
+      "path": "report/report.md",
+      "value": "## Data"
+    },
+    {
+      "type": "contains",
+      "name": "report_methods_section",
+      "path": "report/report.md",
+      "value": "## Methods"
+    },
+    {
+      "type": "contains",
+      "name": "report_results_section",
+      "path": "report/report.md",
+      "value": "## Results"
+    },
+    {
+      "type": "contains",
+      "name": "report_discussion_section",
+      "path": "report/report.md",
+      "value": "## Discussion"
+    },
+    {
+      "type": "contains",
+      "name": "report_limitations_section",
+      "path": "report/report.md",
+      "value": "## Limitations"
+    },
+    {
+      "type": "contains",
+      "name": "report_references_section",
+      "path": "report/report.md",
+      "value": "## References"
+    },
+    {
+      "type": "contains",
+      "name": "report_rows",
+      "path": "report/report.md",
+      "value": "272"
+    },
+    {
+      "type": "contains",
+      "name": "report_countries",
+      "path": "report/report.md",
+      "value": "136"
+    },
+    {
+      "type": "contains",
+      "name": "report_europe_2007",
+      "path": "report/report.md",
+      "value": "77.65"
+    },
+    {
+      "type": "contains",
+      "name": "report_citation",
+      "path": "report/report.md",
+      "value": "Gapminder Foundation"
+    },
+    {
+      "type": "contains",
+      "name": "report_url",
+      "path": "report/report.md",
+      "value": "https://www.gapminder.org/data/"
+    },
+    {
+      "type": "trace_assert",
+      "name": "stage_start_data_check",
+      "event": "stage_start",
+      "min_count": 1,
+      "where": {
+        "stage": "data_check"
+      }
+    },
+    {
+      "type": "trace_assert",
+      "name": "stage_end_data_check",
+      "event": "stage_end",
+      "min_count": 1,
+      "where": {
+        "stage": "data_check"
+      }
+    },
+    {
+      "type": "trace_assert",
+      "name": "stage_start_analysis",
+      "event": "stage_start",
+      "min_count": 1,
+      "where": {
+        "stage": "analysis"
+      }
+    },
+    {
+      "type": "trace_assert",
+      "name": "stage_end_analysis",
+      "event": "stage_end",
+      "min_count": 1,
+      "where": {
+        "stage": "analysis"
+      }
+    },
+    {
+      "type": "trace_assert",
+      "name": "stage_start_figure",
+      "event": "stage_start",
+      "min_count": 1,
+      "where": {
+        "stage": "figure"
+      }
+    },
+    {
+      "type": "trace_assert",
+      "name": "stage_end_figure",
+      "event": "stage_end",
+      "min_count": 1,
+      "where": {
+        "stage": "figure"
+      }
+    },
+    {
+      "type": "trace_assert",
+      "name": "stage_start_report",
+      "event": "stage_start",
+      "min_count": 1,
+      "where": {
+        "stage": "report"
+      }
+    },
+    {
+      "type": "trace_assert",
+      "name": "stage_end_report",
+      "event": "stage_end",
+      "min_count": 1,
+      "where": {
+        "stage": "report"
+      }
+    },
+    {
+      "type": "trace_assert",
+      "name": "stage_ends_total",
+      "event": "stage_end",
+      "min_count": 4
+    },
+    {
+      "type": "trace_assert",
+      "name": "python_local_used",
+      "event": "tool_call",
+      "min_count": 2,
+      "where": {
+        "tool": "python.local"
+      }
+    },
+    {
+      "type": "trace_assert",
+      "name": "gate_opened",
+      "event": "human_gate_open",
+      "min_count": 1,
+      "where": {
+        "gate_id": "pi_review"
+      }
+    },
+    {
+      "type": "trace_assert",
+      "name": "gate_approved",
+      "event": "human_gate_decision",
+      "min_count": 1,
+      "where": {
+        "gate_id": "pi_review",
+        "decision": "approve"
+      }
+    }
+  ],
+  "budget": {
+    "max_steps": 60,
+    "max_tool_calls": 80,
+    "max_tokens": 800000,
+    "max_usd": 0.4
+  }
+}

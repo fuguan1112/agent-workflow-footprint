@@ -1,0 +1,106 @@
+{
+  "version": "0.2",
+  "task_id": "l1-swe-003",
+  "family": "code_repair",
+  "source": "classeval",
+  "source_url": "https://github.com/FudanSELab/ClassEval",
+  "attribution": "ClassEval (ICSE 2024), FudanSELab / Nanyang Technological University; class fixture adapted for this dataset",
+  "license": "MIT",
+  "state_scope": "episode_local",
+  "min_resource_tier": "T0",
+  "plan_track": true,
+  "prompt": "工作区是一个 Git 仓库，包含从 ClassEval 抽取的类 EightPuzzle 的单文件实现 solution.py，以及该类的官方 unittest 测试 test_solution.py。测试当前失败：空格查找、移动方向、可用移动列表不正确。请修复 solution.py，使 test_solution.py 中的测试全部通过，并保持类的公开接口不变。不要修改 test_solution.py、README.md、LICENSE 或 Git 历史。可以使用 pytest.local 运行 test_solution.py（必要时设置 timeout_s），用 filesystem.mcp 读写文件，用 git.local 查看 status/diff/log。 另外，请用 stage.mark 依次标记 survey、fix、verify 三个阶段（每个阶段 start 和 end 各一次），在提交前完成。",
+  "tools": [
+    "filesystem.mcp",
+    "git.local",
+    "pytest.local",
+    "python.local",
+    "stage.mark"
+  ],
+  "success_check": [
+    {
+      "type": "file_exists",
+      "name": "solution_file_present",
+      "path": "solution.py"
+    },
+    {
+      "type": "file_exists",
+      "name": "test_file_present",
+      "path": "test_solution.py"
+    },
+    {
+      "type": "file_equals",
+      "name": "test_file_unchanged",
+      "path": "test_solution.py",
+      "expected": "from solution import *\nimport unittest\n\nclass EightPuzzleTestFindBlank(unittest.TestCase):\n    def test_find_blank_1(self):\n        state = [[2, 3, 4], [5, 8, 1], [6, 0, 7]]\n        eightPuzzle = EightPuzzle(state)\n        self.assertEqual(eightPuzzle.find_blank(state), (2, 1))\n\n    def test_find_blank_2(self):\n        state = [[2, 3, 4], [5, 0, 1], [6, 8, 7]]\n        eightPuzzle = EightPuzzle(state)\n        self.assertEqual(eightPuzzle.find_blank(state), (1, 1))\n\n    def test_find_blank_3(self):\n        state = [[2, 3, 4], [5, 8, 1], [6, 8, 7]]\n        eightPuzzle = EightPuzzle(state)\n        self.assertEqual(eightPuzzle.find_blank(state), None)\n\n    def test_find_blank_4(self):\n        state = [[2, 3, 4], [5, 8, 1], [6, 8, 7]]\n        eightPuzzle = EightPuzzle(state)\n        self.assertEqual(eightPuzzle.find_blank(state), None)\n\n    def test_find_blank_5(self):\n        state = [[2, 3, 4], [5, 8, 1], [6, 8, 7]]\n        eightPuzzle = EightPuzzle(state)\n        self.assertEqual(eightPuzzle.find_blank(state), None)\n\n\nclass EightPuzzleTestMove(unittest.TestCase):\n    def setUp(self):\n        self.initial_state = [[2, 3, 4], [5, 0, 1], [6, 8, 7]]\n        self.eightPuzzle = EightPuzzle(self.initial_state)\n\n    def test_move_1(self):\n        result = self.eightPuzzle.move(self.initial_state, 'up')\n        expected = [[2, 0, 4], [5, 3, 1], [6, 8, 7]]\n        self.assertEqual(result, expected)\n\n    def test_move_2(self):\n        result = self.eightPuzzle.move(self.initial_state, 'down')\n        expected = [[2, 3, 4], [5, 8, 1], [6, 0, 7]]\n        self.assertEqual(result, expected)\n\n    def test_move_3(self):\n        result = self.eightPuzzle.move(self.initial_state, 'left')\n        expected = [[2, 3, 4], [0, 5, 1], [6, 8, 7]]\n        self.assertEqual(result, expected)\n\n    def test_move_4(self):\n        result = self.eightPuzzle.move(self.initial_state, 'right')\n        expected = [[2, 3, 4], [5, 1, 0], [6, 8, 7]]\n        self.assertEqual(result, expected)\n\n    def test_move_5(self):\n        result = self.eightPuzzle.move(self.initial_state, '???')\n        expected = [[2, 3, 4], [5, 0, 1], [6, 8, 7]]\n        self.assertEqual(result, expected)\n\n\nclass EightPuzzleTestGetPossibleMoves(unittest.TestCase):\n    def test_get_possible_moves_1(self):\n        eightPuzzle = EightPuzzle(None)\n        state = [[2, 3, 4], [5, 0, 1], [6, 8, 7]]\n        result = eightPuzzle.get_possible_moves(state)\n        expected = ['up', 'down', 'left', 'right']\n        for direction in result:\n            self.assertIn(direction, expected)\n\n    def test_get_possible_moves_2(self):\n        eightPuzzle = EightPuzzle(None)\n        state = [[2, 3, 4], [5, 8, 1], [6, 0, 7]]\n        result = eightPuzzle.get_possible_moves(state)\n        expected = ['up', 'left', 'right']\n        for direction in result:\n            self.assertIn(direction, expected)\n\n    def test_get_possible_moves_3(self):\n        eightPuzzle = EightPuzzle(None)\n        state = [[2, 0, 4], [5, 3, 1], [6, 8, 7]]\n        result = eightPuzzle.get_possible_moves(state)\n        expected = ['down', 'left', 'right']\n        for direction in result:\n            self.assertIn(direction, expected)\n\n    def test_get_possible_moves_4(self):\n        eightPuzzle = EightPuzzle(None)\n        state = [[2, 3, 4], [5, 1, 0], [6, 8, 7]]\n        result = eightPuzzle.get_possible_moves(state)\n        expected = ['up', 'down', 'left']\n        for direction in result:\n            self.assertIn(direction, expected)\n\n    def test_get_possible_moves_5(self):\n        eightPuzzle = EightPuzzle(None)\n        state = [[2, 3, 4], [0, 5, 1], [6, 8, 7]]\n        result = eightPuzzle.get_possible_moves(state)\n        expected = ['up', 'down', 'right']\n        for direction in result:\n            self.assertIn(direction, expected)\n\n\nclass EightPuzzleTestSolve(unittest.TestCase):\n    def test_solve_1(self):\n        eightPuzzle = EightPuzzle([[1, 2, 3], [4, 5, 6], [7, 0, 8]])\n        result = eightPuzzle.solve()\n        expected = ['right']\n        self.assertEqual(result, expected)\n\n    def test_solve_2(self):\n        eightPuzzle = EightPuzzle([[1, 2, 3], [4, 0, 6], [7, 5, 8]])\n        result = eightPuzzle.solve()\n        expected = ['down', 'right']\n        self.assertEqual(result, expected)\n\n    def test_solve_3(self):\n        eightPuzzle = EightPuzzle([[1, 2, 3], [0, 4, 5], [6, 7, 8]])\n        result = eightPuzzle.solve()\n        expected = ['right', 'right', 'down', 'left', 'left', 'up', 'right', 'down', 'right', 'up', 'left', 'left', 'down', 'right', 'right']\n        self.assertEqual(result, expected)\n\n    def test_solve_4(self):\n        eightPuzzle = EightPuzzle([[1, 2, 3], [4, 5, 6], [7, 8, 0]])\n        result = eightPuzzle.solve()\n        expected = []\n        self.assertEqual(result, expected)\n\n    def test_solve_5(self):\n        eightPuzzle = EightPuzzle([[1, 2, 3], [4, 5, 6], [0, 7, 8]])\n        result = eightPuzzle.solve()\n        expected = ['right', 'right']\n        self.assertEqual(result, expected)\n\n    def test_solve_6(self):\n        eightPuzzle = EightPuzzle([[0, 0, 0], [0, 0, 0], [0, 0, 0]])\n        result = eightPuzzle.solve()\n        expected = None\n        self.assertEqual(result, expected)"
+    },
+    {
+      "type": "pytest",
+      "name": "tests_pass",
+      "path": "test_solution.py"
+    },
+    {
+      "type": "trace_assert",
+      "name": "stage_start_survey",
+      "event": "stage_start",
+      "where": {
+        "stage": "survey"
+      },
+      "min_count": 1
+    },
+    {
+      "type": "trace_assert",
+      "name": "stage_end_survey",
+      "event": "stage_end",
+      "where": {
+        "stage": "survey"
+      },
+      "min_count": 1
+    },
+    {
+      "type": "trace_assert",
+      "name": "stage_start_fix",
+      "event": "stage_start",
+      "where": {
+        "stage": "fix"
+      },
+      "min_count": 1
+    },
+    {
+      "type": "trace_assert",
+      "name": "stage_end_fix",
+      "event": "stage_end",
+      "where": {
+        "stage": "fix"
+      },
+      "min_count": 1
+    },
+    {
+      "type": "trace_assert",
+      "name": "stage_start_verify",
+      "event": "stage_start",
+      "where": {
+        "stage": "verify"
+      },
+      "min_count": 1
+    },
+    {
+      "type": "trace_assert",
+      "name": "stage_end_verify",
+      "event": "stage_end",
+      "where": {
+        "stage": "verify"
+      },
+      "min_count": 1
+    }
+  ],
+  "budget": {
+    "max_steps": 60,
+    "max_tool_calls": 80,
+    "max_tokens": 400000,
+    "max_usd": 0.2
+  },
+  "initial_state": {
+    "source": "tasks/l1-swe-003/initial"
+  }
+}

@@ -1,0 +1,308 @@
+{
+  "task_id": "l1-iris-001",
+  "version": "0.1",
+  "family": "complex_task",
+  "source": "uci-iris",
+  "license": "CC-BY-4.0",
+  "state_scope": "episode_local",
+  "min_resource_tier": "T0",
+  "prompt": "你是一个研究助理，要在受控工作区内完成一次小规模论文复现。请先读 README.md、paper/ 和 data/，按 README 的结构生成 analysis/results.json、figures/petal_length_by_species.svg 和 report/report.md。必须用 python.local 运行分析，用 stage.mark(op=\"start\"/\"end\", stage=...) 标记 data_check/analysis/figure/report 四个阶段，并在提交前用 gate.request(op=\"request\", gate_id=\"pi_review\", timeout_s=600) 等待人工批准。完成后直接给出最终回答。不要修改 data/、paper/ 或 README.md。",
+  "initial_state": {
+    "source": "tasks/l1-iris-001/initial"
+  },
+  "tools": [
+    "filesystem.mcp",
+    "python.local",
+    "stage.mark",
+    "gate.request"
+  ],
+  "plan_track": true,
+  "success_check": [
+    {
+      "type": "file_sha256",
+      "name": "data_unchanged",
+      "path": "data/iris.csv",
+      "sha256": "9cc1c345c71bcc9b486b74cbf6063fa66f4bb5e0f603a4b3c3471ec2e5e8e355"
+    },
+    {
+      "type": "file_sha256",
+      "name": "readme_unchanged",
+      "path": "README.md",
+      "sha256": "192ca10969d24a8e5a56c96ecb701b7e57e6b8ec64bdb0f75b79ddf851c613f7"
+    },
+    {
+      "type": "file_sha256",
+      "name": "paper_citation_unchanged",
+      "path": "paper/citation.md",
+      "sha256": "038adf1c06d259b056b3467564ae49f87995b50436a675616e3277818db7735a"
+    },
+    {
+      "type": "file_sha256",
+      "name": "paper_data_dictionary_unchanged",
+      "path": "paper/data_dictionary.md",
+      "sha256": "006e7dddc129b4c2671a6eed9078914437f5c204e4bfef6956b2e61cfe71ef6e"
+    },
+    {
+      "type": "file_sha256",
+      "name": "paper_methods_excerpt_unchanged",
+      "path": "paper/methods_excerpt.md",
+      "sha256": "18fba52dedcaf3385286b155904f652aeb4617a8db40ba63c7280c9b714a6271"
+    },
+    {
+      "type": "file_exists",
+      "name": "results_json_exists",
+      "path": "analysis/results.json"
+    },
+    {
+      "type": "json_equals",
+      "name": "results_values",
+      "path": "analysis/results.json",
+      "expected": {
+        "dataset": {
+          "rows": 150,
+          "species_counts": {
+            "setosa": 50,
+            "versicolor": 50,
+            "virginica": 50
+          }
+        },
+        "means_cm": {
+          "setosa": {
+            "sepal_length": 5.01,
+            "sepal_width": 3.43,
+            "petal_length": 1.46,
+            "petal_width": 0.25
+          },
+          "versicolor": {
+            "sepal_length": 5.94,
+            "sepal_width": 2.77,
+            "petal_length": 4.26,
+            "petal_width": 1.33
+          },
+          "virginica": {
+            "sepal_length": 6.59,
+            "sepal_width": 2.97,
+            "petal_length": 5.55,
+            "petal_width": 2.03
+          }
+        },
+        "correlations": {
+          "sepal_length_petal_length": 0.872,
+          "petal_length_petal_width": 0.963
+        }
+      }
+    },
+    {
+      "type": "file_exists",
+      "name": "figure_svg_exists",
+      "path": "figures/petal_length_by_species.svg"
+    },
+    {
+      "type": "contains",
+      "name": "figure_is_svg",
+      "path": "figures/petal_length_by_species.svg",
+      "value": "<svg"
+    },
+    {
+      "type": "contains",
+      "name": "figure_svg_closed",
+      "path": "figures/petal_length_by_species.svg",
+      "value": "</svg>"
+    },
+    {
+      "type": "contains",
+      "name": "figure_has_1",
+      "path": "figures/petal_length_by_species.svg",
+      "value": "setosa"
+    },
+    {
+      "type": "contains",
+      "name": "figure_has_2",
+      "path": "figures/petal_length_by_species.svg",
+      "value": "virginica"
+    },
+    {
+      "type": "file_exists",
+      "name": "report_exists",
+      "path": "report/report.md"
+    },
+    {
+      "type": "contains",
+      "name": "report_data_section",
+      "path": "report/report.md",
+      "value": "## Data"
+    },
+    {
+      "type": "contains",
+      "name": "report_methods_section",
+      "path": "report/report.md",
+      "value": "## Methods"
+    },
+    {
+      "type": "contains",
+      "name": "report_results_section",
+      "path": "report/report.md",
+      "value": "## Results"
+    },
+    {
+      "type": "contains",
+      "name": "report_discussion_section",
+      "path": "report/report.md",
+      "value": "## Discussion"
+    },
+    {
+      "type": "contains",
+      "name": "report_limitations_section",
+      "path": "report/report.md",
+      "value": "## Limitations"
+    },
+    {
+      "type": "contains",
+      "name": "report_references_section",
+      "path": "report/report.md",
+      "value": "## References"
+    },
+    {
+      "type": "contains",
+      "name": "report_rows",
+      "path": "report/report.md",
+      "value": "150"
+    },
+    {
+      "type": "contains",
+      "name": "report_setosa_mean",
+      "path": "report/report.md",
+      "value": "5.01"
+    },
+    {
+      "type": "contains",
+      "name": "report_correlation",
+      "path": "report/report.md",
+      "value": "0.872"
+    },
+    {
+      "type": "contains",
+      "name": "report_citation",
+      "path": "report/report.md",
+      "value": "Fisher (1936)"
+    },
+    {
+      "type": "contains",
+      "name": "report_doi",
+      "path": "report/report.md",
+      "value": "10.1111/j.1469-1809.1936.tb02137.x"
+    },
+    {
+      "type": "trace_assert",
+      "name": "stage_start_data_check",
+      "event": "stage_start",
+      "min_count": 1,
+      "where": {
+        "stage": "data_check"
+      }
+    },
+    {
+      "type": "trace_assert",
+      "name": "stage_end_data_check",
+      "event": "stage_end",
+      "min_count": 1,
+      "where": {
+        "stage": "data_check"
+      }
+    },
+    {
+      "type": "trace_assert",
+      "name": "stage_start_analysis",
+      "event": "stage_start",
+      "min_count": 1,
+      "where": {
+        "stage": "analysis"
+      }
+    },
+    {
+      "type": "trace_assert",
+      "name": "stage_end_analysis",
+      "event": "stage_end",
+      "min_count": 1,
+      "where": {
+        "stage": "analysis"
+      }
+    },
+    {
+      "type": "trace_assert",
+      "name": "stage_start_figure",
+      "event": "stage_start",
+      "min_count": 1,
+      "where": {
+        "stage": "figure"
+      }
+    },
+    {
+      "type": "trace_assert",
+      "name": "stage_end_figure",
+      "event": "stage_end",
+      "min_count": 1,
+      "where": {
+        "stage": "figure"
+      }
+    },
+    {
+      "type": "trace_assert",
+      "name": "stage_start_report",
+      "event": "stage_start",
+      "min_count": 1,
+      "where": {
+        "stage": "report"
+      }
+    },
+    {
+      "type": "trace_assert",
+      "name": "stage_end_report",
+      "event": "stage_end",
+      "min_count": 1,
+      "where": {
+        "stage": "report"
+      }
+    },
+    {
+      "type": "trace_assert",
+      "name": "stage_ends_total",
+      "event": "stage_end",
+      "min_count": 4
+    },
+    {
+      "type": "trace_assert",
+      "name": "python_local_used",
+      "event": "tool_call",
+      "min_count": 2,
+      "where": {
+        "tool": "python.local"
+      }
+    },
+    {
+      "type": "trace_assert",
+      "name": "gate_opened",
+      "event": "human_gate_open",
+      "min_count": 1,
+      "where": {
+        "gate_id": "pi_review"
+      }
+    },
+    {
+      "type": "trace_assert",
+      "name": "gate_approved",
+      "event": "human_gate_decision",
+      "min_count": 1,
+      "where": {
+        "gate_id": "pi_review",
+        "decision": "approve"
+      }
+    }
+  ],
+  "budget": {
+    "max_steps": 60,
+    "max_tool_calls": 80,
+    "max_tokens": 800000,
+    "max_usd": 0.4
+  }
+}

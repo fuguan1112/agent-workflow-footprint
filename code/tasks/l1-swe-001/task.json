@@ -1,0 +1,106 @@
+{
+  "version": "0.2",
+  "task_id": "l1-swe-001",
+  "family": "code_repair",
+  "source": "classeval",
+  "source_url": "https://github.com/FudanSELab/ClassEval",
+  "attribution": "ClassEval (ICSE 2024), FudanSELab / Nanyang Technological University; class fixture adapted for this dataset",
+  "license": "MIT",
+  "state_scope": "episode_local",
+  "min_resource_tier": "T0",
+  "plan_track": true,
+  "prompt": "工作区是一个 Git 仓库，包含从 ClassEval 抽取的类 ArgumentParser 的单文件实现 solution.py，以及该类的官方 unittest 测试 test_solution.py。测试当前失败：必需参数校验、类型转换、缺失键返回值都有偏差。请修复 solution.py，使 test_solution.py 中的测试全部通过，并保持类的公开接口不变。不要修改 test_solution.py、README.md、LICENSE 或 Git 历史。可以使用 pytest.local 运行 test_solution.py（必要时设置 timeout_s），用 filesystem.mcp 读写文件，用 git.local 查看 status/diff/log。 另外，请用 stage.mark 依次标记 survey、fix、verify 三个阶段（每个阶段 start 和 end 各一次），在提交前完成。",
+  "tools": [
+    "filesystem.mcp",
+    "git.local",
+    "pytest.local",
+    "python.local",
+    "stage.mark"
+  ],
+  "success_check": [
+    {
+      "type": "file_exists",
+      "name": "solution_file_present",
+      "path": "solution.py"
+    },
+    {
+      "type": "file_exists",
+      "name": "test_file_present",
+      "path": "test_solution.py"
+    },
+    {
+      "type": "file_equals",
+      "name": "test_file_unchanged",
+      "path": "test_solution.py",
+      "expected": "from solution import *\nimport unittest\n\nclass ArgumentParserTestParseArguments(unittest.TestCase):\n\n    def setUp(self):\n        self.parser = ArgumentParser()\n\n    # key value arguments\n    def test_parse_arguments_1(self):\n        command_str = \"script --name=John --age=25\"\n        self.parser.add_argument(\"name\")\n        self.parser.add_argument(\"age\", arg_type=int)\n\n        result, missing_args = self.parser.parse_arguments(command_str)\n\n        self.assertTrue(result)\n        self.assertIsNone(missing_args)\n        self.assertEqual(self.parser.get_argument(\"name\"), \"John\")\n        self.assertEqual(self.parser.get_argument(\"age\"), 25)\n\n    # switches options\n    def test_parse_arguments_2(self):\n        command_str = \"script --verbose -d\"\n        self.parser.add_argument(\"verbose\", arg_type=bool)\n        self.parser.add_argument(\"d\", arg_type=bool)\n\n        result, missing_args = self.parser.parse_arguments(command_str)\n\n        self.assertTrue(result)\n        self.assertIsNone(missing_args)\n        self.assertEqual(self.parser.get_argument(\"verbose\"), True)\n        self.assertEqual(self.parser.get_argument(\"d\"), True)\n\n    # miss required\n    def test_parse_arguments_3(self):\n        command_str = \"script --name=John\"\n        self.parser.add_argument(\"name\")\n        self.parser.add_argument(\"age\", required=True, arg_type=int)\n\n        result, missing_args = self.parser.parse_arguments(command_str)\n\n        self.assertFalse(result)\n        self.assertEqual(missing_args, {\"age\"})\n\n    def test_parse_arguments_4(self):\n        command_str = \"script --name=John\"\n        self.parser.add_argument(\"name\")\n        self.parser.add_argument(\"age\", required=False, arg_type=int)\n\n        result, missing_args = self.parser.parse_arguments(command_str)\n\n        self.assertTrue(result)\n        self.assertEqual(missing_args, None)\n\n    def test_parse_arguments_5(self):\n        command_str = \"script --name=John\"\n        self.parser.add_argument(\"name\")\n        self.parser.add_argument(\"age\", arg_type=int)\n\n        result, missing_args = self.parser.parse_arguments(command_str)\n\n        self.assertTrue(result)\n        self.assertEqual(missing_args, None)\n\nclass ArgumentParserTestGetArgument(unittest.TestCase):\n\n    def setUp(self):\n        self.parser = ArgumentParser()\n\n    # key exists\n    def test_get_argument_1(self):\n        self.parser.arguments = {\"name\": \"John\"}\n        result = self.parser.get_argument(\"name\")\n        self.assertEqual(result, \"John\")\n\n    # key not exists\n    def test_get_argument_2(self):\n        self.parser.arguments = {\"name\": \"John\", \"age\": 25}\n        result = self.parser.get_argument(\"age\")\n        self.assertEqual(result, 25)\n\n    def test_get_argument_3(self):\n        self.parser.arguments = {\"name\": \"John\", \"age\": \"25\", \"verbose\": True}\n        result = self.parser.get_argument(\"verbose\")\n        self.assertEqual(result, True)\n\n    def test_get_argument_4(self):\n        self.parser.arguments = {\"name\": \"Amy\", \"age\": 25, \"verbose\": True, \"d\": True}\n        result = self.parser.get_argument(\"d\")\n        self.assertEqual(result, True)\n\n    def test_get_argument_5(self):\n        self.parser.arguments = {\"name\": \"John\", \"age\": 25, \"verbose\": True, \"d\": True, \"option\": \"value\"}\n        result = self.parser.get_argument(\"option\")\n        self.assertEqual(result, \"value\")\n\n\nclass ArgumentParserTestAddArgument(unittest.TestCase):\n\n    def setUp(self):\n        self.parser = ArgumentParser()\n\n    def test_add_argument(self):\n        self.parser.add_argument(\"name\")\n        self.parser.add_argument(\"age\", required=True, arg_type=int)\n\n        self.assertEqual(self.parser.required, {\"age\"})\n        self.assertEqual(self.parser.types, {\"name\": str, \"age\": int})\n\n    def test_add_argument_2(self):\n        self.parser.add_argument(\"name\")\n        self.parser.add_argument(\"age\", required=False, arg_type=int)\n        self.parser.add_argument(\"verbose\", arg_type=bool)\n\n        self.assertEqual(self.parser.required, set())\n        self.assertEqual(self.parser.types, {\"name\": str, \"age\": int, \"verbose\": bool})\n\n    def test_add_argument_3(self):\n        self.parser.add_argument(\"name\")\n        self.parser.add_argument(\"age\", required=False, arg_type=int)\n        self.parser.add_argument(\"verbose\", arg_type=bool)\n        self.parser.add_argument(\"d\")\n\n        self.assertEqual(self.parser.required, set())\n        self.assertEqual(self.parser.types, {\"name\": str, \"age\": int, \"verbose\": bool, \"d\": str})\n\n    def test_add_argument_4(self):\n        self.parser.add_argument(\"name\")\n        self.parser.add_argument(\"age\", required=False, arg_type=int)\n        self.parser.add_argument(\"verbose\", arg_type=bool)\n        self.parser.add_argument(\"d\")\n        self.parser.add_argument(\"option\")\n\n        self.assertEqual(self.parser.required, set())\n        self.assertEqual(self.parser.types, {\"name\": str, \"age\": int, \"verbose\": bool, \"d\": str, \"option\": str})\n\n    def test_add_argument_5(self):\n        self.parser.add_argument(\"name\")\n        self.parser.add_argument(\"age\", required=False, arg_type=int)\n        self.parser.add_argument(\"verbose\", arg_type=bool)\n        self.parser.add_argument(\"d\")\n        self.parser.add_argument(\"option\")\n        self.parser.add_argument(\"option2\", arg_type=bool)\n\n        self.assertEqual(self.parser.required, set())\n        self.assertEqual(self.parser.types, {\"name\": str, \"age\": int, \"verbose\": bool, \"d\": str, \"option\": str, \"option2\": bool})\n\n\nclass ArgumentParserTestConvertType(unittest.TestCase):\n\n    def setUp(self):\n        self.parser = ArgumentParser()\n\n    def test_convert_type_1(self):\n        self.parser.types = {\"age\": int}\n        result = self.parser._convert_type(\"age\", \"25\")\n        self.assertEqual(result, 25)\n\n    # fail\n    def test_convert_type_2(self):\n        self.parser.types = {\"age\": int}\n        result = self.parser._convert_type(\"age\", \"twenty-five\")\n        self.assertEqual(result, \"twenty-five\")\n\n    def test_convert_type_3(self):\n        self.parser.types = {\"age\": int}\n        result = self.parser._convert_type(\"age\", \"25\")\n        self.assertEqual(result, 25)\n\n    def test_convert_type_4(self):\n        self.parser.types = {\"age\": int, \"verbose\": bool}\n        result = self.parser._convert_type(\"verbose\", \"True\")\n        self.assertEqual(result, True)\n    \n    def test_convert_type_5(self):\n        self.parser.types = {\"age\": int, \"verbose\": bool}\n        result = self.parser._convert_type(\"verbose\", \"False\")\n        self.assertEqual(result, True)\n\n\nclass ArgumentParserTestMain(unittest.TestCase):\n    def test_main(self):\n        parser = ArgumentParser()\n        command = \"script --arg1=21 --option1 -arg2 value -option2\"\n\n        parser.add_argument('arg1', required=True, arg_type=int)\n        parser.add_argument('arg2')\n\n        self.assertEqual(parser.required, {'arg1'})\n        self.assertEqual(parser.types, {'arg1': int, 'arg2': str})\n        self.assertEqual(parser.arguments, {})\n\n        parser.parse_arguments(command)\n        arguments = {'arg1': 21, 'option1': True, 'arg2': 'value', 'option2': True}\n        self.assertEqual(parser.arguments, arguments)"
+    },
+    {
+      "type": "pytest",
+      "name": "tests_pass",
+      "path": "test_solution.py"
+    },
+    {
+      "type": "trace_assert",
+      "name": "stage_start_survey",
+      "event": "stage_start",
+      "where": {
+        "stage": "survey"
+      },
+      "min_count": 1
+    },
+    {
+      "type": "trace_assert",
+      "name": "stage_end_survey",
+      "event": "stage_end",
+      "where": {
+        "stage": "survey"
+      },
+      "min_count": 1
+    },
+    {
+      "type": "trace_assert",
+      "name": "stage_start_fix",
+      "event": "stage_start",
+      "where": {
+        "stage": "fix"
+      },
+      "min_count": 1
+    },
+    {
+      "type": "trace_assert",
+      "name": "stage_end_fix",
+      "event": "stage_end",
+      "where": {
+        "stage": "fix"
+      },
+      "min_count": 1
+    },
+    {
+      "type": "trace_assert",
+      "name": "stage_start_verify",
+      "event": "stage_start",
+      "where": {
+        "stage": "verify"
+      },
+      "min_count": 1
+    },
+    {
+      "type": "trace_assert",
+      "name": "stage_end_verify",
+      "event": "stage_end",
+      "where": {
+        "stage": "verify"
+      },
+      "min_count": 1
+    }
+  ],
+  "budget": {
+    "max_steps": 60,
+    "max_tool_calls": 80,
+    "max_tokens": 400000,
+    "max_usd": 0.2
+  },
+  "initial_state": {
+    "source": "tasks/l1-swe-001/initial"
+  }
+}

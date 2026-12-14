@@ -1,0 +1,305 @@
+{
+  "task_id": "l1-wine-001",
+  "version": "0.1",
+  "family": "complex_task",
+  "source": "uci-wine",
+  "license": "CC-BY-4.0",
+  "state_scope": "episode_local",
+  "min_resource_tier": "T0",
+  "prompt": "你是一个研究助理，要在受控工作区内完成一次小规模论文复现。请先读 README.md、paper/ 和 data/，按 README 的结构生成 analysis/results.json、figures/flavanoids_by_wine_class.svg 和 report/report.md。必须用 python.local 运行分析，用 stage.mark(op=\"start\"/\"end\", stage=...) 标记 data_check/analysis/figure/report 四个阶段，并在提交前用 gate.request(op=\"request\", gate_id=\"pi_review\", timeout_s=600) 等待人工批准。完成后直接给出最终回答。不要修改 data/、paper/ 或 README.md。",
+  "initial_state": {
+    "source": "tasks/l1-wine-001/initial"
+  },
+  "tools": [
+    "filesystem.mcp",
+    "python.local",
+    "stage.mark",
+    "gate.request"
+  ],
+  "plan_track": true,
+  "success_check": [
+    {
+      "type": "file_sha256",
+      "name": "data_unchanged",
+      "path": "data/wine.csv",
+      "sha256": "7db7ba766e08efb197208c47206451b2e0c1553df5390b18266442b12ffb96a8"
+    },
+    {
+      "type": "file_sha256",
+      "name": "readme_unchanged",
+      "path": "README.md",
+      "sha256": "ec833f6bcd0e8a51a25e35123fe89993d17a3d44a1f4177b46e6e1383ae50cbb"
+    },
+    {
+      "type": "file_sha256",
+      "name": "paper_citation_unchanged",
+      "path": "paper/citation.md",
+      "sha256": "b6d344aff3d8dcf2e1a433b236db91bc3c177bc50d2b5d68dc8bb2c209ae2f5d"
+    },
+    {
+      "type": "file_sha256",
+      "name": "paper_data_dictionary_unchanged",
+      "path": "paper/data_dictionary.md",
+      "sha256": "cdb158e4cb66f55bb465d57782f5aa52533c34bbdcc2a35b1eb7ca0e68e520a1"
+    },
+    {
+      "type": "file_sha256",
+      "name": "paper_methods_excerpt_unchanged",
+      "path": "paper/methods_excerpt.md",
+      "sha256": "beb5370c21ca7106d5511d5a5a54704f1a62c78ecdf2529bd5214fda70f5ae5d"
+    },
+    {
+      "type": "file_exists",
+      "name": "results_json_exists",
+      "path": "analysis/results.json"
+    },
+    {
+      "type": "json_equals",
+      "name": "results_values",
+      "path": "analysis/results.json",
+      "expected": {
+        "dataset": {
+          "rows": 178,
+          "class_counts": {
+            "1": 59,
+            "2": 71,
+            "3": 48
+          }
+        },
+        "means": {
+          "1": {
+            "alcohol": 13.74,
+            "flavanoids": 2.98,
+            "color_intensity": 5.53
+          },
+          "2": {
+            "alcohol": 12.28,
+            "flavanoids": 2.08,
+            "color_intensity": 3.09
+          },
+          "3": {
+            "alcohol": 13.15,
+            "flavanoids": 0.78,
+            "color_intensity": 7.4
+          }
+        },
+        "contrast": {
+          "flavanoids_class3_minus_class1": -2.2,
+          "color_intensity_class3_minus_class1": 1.87
+        }
+      }
+    },
+    {
+      "type": "file_exists",
+      "name": "figure_svg_exists",
+      "path": "figures/flavanoids_by_wine_class.svg"
+    },
+    {
+      "type": "contains",
+      "name": "figure_is_svg",
+      "path": "figures/flavanoids_by_wine_class.svg",
+      "value": "<svg"
+    },
+    {
+      "type": "contains",
+      "name": "figure_svg_closed",
+      "path": "figures/flavanoids_by_wine_class.svg",
+      "value": "</svg>"
+    },
+    {
+      "type": "contains",
+      "name": "figure_has_1",
+      "path": "figures/flavanoids_by_wine_class.svg",
+      "value": "class_1"
+    },
+    {
+      "type": "contains",
+      "name": "figure_has_2",
+      "path": "figures/flavanoids_by_wine_class.svg",
+      "value": "class_3"
+    },
+    {
+      "type": "file_exists",
+      "name": "report_exists",
+      "path": "report/report.md"
+    },
+    {
+      "type": "contains",
+      "name": "report_data_section",
+      "path": "report/report.md",
+      "value": "## Data"
+    },
+    {
+      "type": "contains",
+      "name": "report_methods_section",
+      "path": "report/report.md",
+      "value": "## Methods"
+    },
+    {
+      "type": "contains",
+      "name": "report_results_section",
+      "path": "report/report.md",
+      "value": "## Results"
+    },
+    {
+      "type": "contains",
+      "name": "report_discussion_section",
+      "path": "report/report.md",
+      "value": "## Discussion"
+    },
+    {
+      "type": "contains",
+      "name": "report_limitations_section",
+      "path": "report/report.md",
+      "value": "## Limitations"
+    },
+    {
+      "type": "contains",
+      "name": "report_references_section",
+      "path": "report/report.md",
+      "value": "## References"
+    },
+    {
+      "type": "contains",
+      "name": "report_rows",
+      "path": "report/report.md",
+      "value": "178"
+    },
+    {
+      "type": "contains",
+      "name": "report_class1_count",
+      "path": "report/report.md",
+      "value": "59"
+    },
+    {
+      "type": "contains",
+      "name": "report_class3_flavanoids",
+      "path": "report/report.md",
+      "value": "0.78"
+    },
+    {
+      "type": "contains",
+      "name": "report_citation",
+      "path": "report/report.md",
+      "value": "Forina et al. (1991)"
+    },
+    {
+      "type": "contains",
+      "name": "report_url",
+      "path": "report/report.md",
+      "value": "https://archive.ics.uci.edu/dataset/109/wine"
+    },
+    {
+      "type": "trace_assert",
+      "name": "stage_start_data_check",
+      "event": "stage_start",
+      "min_count": 1,
+      "where": {
+        "stage": "data_check"
+      }
+    },
+    {
+      "type": "trace_assert",
+      "name": "stage_end_data_check",
+      "event": "stage_end",
+      "min_count": 1,
+      "where": {
+        "stage": "data_check"
+      }
+    },
+    {
+      "type": "trace_assert",
+      "name": "stage_start_analysis",
+      "event": "stage_start",
+      "min_count": 1,
+      "where": {
+        "stage": "analysis"
+      }
+    },
+    {
+      "type": "trace_assert",
+      "name": "stage_end_analysis",
+      "event": "stage_end",
+      "min_count": 1,
+      "where": {
+        "stage": "analysis"
+      }
+    },
+    {
+      "type": "trace_assert",
+      "name": "stage_start_figure",
+      "event": "stage_start",
+      "min_count": 1,
+      "where": {
+        "stage": "figure"
+      }
+    },
+    {
+      "type": "trace_assert",
+      "name": "stage_end_figure",
+      "event": "stage_end",
+      "min_count": 1,
+      "where": {
+        "stage": "figure"
+      }
+    },
+    {
+      "type": "trace_assert",
+      "name": "stage_start_report",
+      "event": "stage_start",
+      "min_count": 1,
+      "where": {
+        "stage": "report"
+      }
+    },
+    {
+      "type": "trace_assert",
+      "name": "stage_end_report",
+      "event": "stage_end",
+      "min_count": 1,
+      "where": {
+        "stage": "report"
+      }
+    },
+    {
+      "type": "trace_assert",
+      "name": "stage_ends_total",
+      "event": "stage_end",
+      "min_count": 4
+    },
+    {
+      "type": "trace_assert",
+      "name": "python_local_used",
+      "event": "tool_call",
+      "min_count": 2,
+      "where": {
+        "tool": "python.local"
+      }
+    },
+    {
+      "type": "trace_assert",
+      "name": "gate_opened",
+      "event": "human_gate_open",
+      "min_count": 1,
+      "where": {
+        "gate_id": "pi_review"
+      }
+    },
+    {
+      "type": "trace_assert",
+      "name": "gate_approved",
+      "event": "human_gate_decision",
+      "min_count": 1,
+      "where": {
+        "gate_id": "pi_review",
+        "decision": "approve"
+      }
+    }
+  ],
+  "budget": {
+    "max_steps": 60,
+    "max_tool_calls": 80,
+    "max_tokens": 800000,
+    "max_usd": 0.4
+  }
+}

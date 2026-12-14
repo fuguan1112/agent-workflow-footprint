@@ -1,0 +1,106 @@
+{
+  "version": "0.2",
+  "task_id": "l1-swe-004",
+  "family": "code_repair",
+  "source": "classeval",
+  "source_url": "https://github.com/FudanSELab/ClassEval",
+  "attribution": "ClassEval (ICSE 2024), FudanSELab / Nanyang Technological University; class fixture adapted for this dataset",
+  "license": "MIT",
+  "state_scope": "episode_local",
+  "min_resource_tier": "T0",
+  "plan_track": true,
+  "prompt": "工作区是一个 Git 仓库，包含从 ClassEval 抽取的类 ShoppingCart 的单文件实现 solution.py，以及该类的官方 unittest 测试 test_solution.py。测试当前失败：移除商品后的数量、商品视图、总价计算不正确。请修复 solution.py，使 test_solution.py 中的测试全部通过，并保持类的公开接口不变。不要修改 test_solution.py、README.md、LICENSE 或 Git 历史。可以使用 pytest.local 运行 test_solution.py（必要时设置 timeout_s），用 filesystem.mcp 读写文件，用 git.local 查看 status/diff/log。 另外，请用 stage.mark 依次标记 survey、fix、verify 三个阶段（每个阶段 start 和 end 各一次），在提交前完成。",
+  "tools": [
+    "filesystem.mcp",
+    "git.local",
+    "pytest.local",
+    "python.local",
+    "stage.mark"
+  ],
+  "success_check": [
+    {
+      "type": "file_exists",
+      "name": "solution_file_present",
+      "path": "solution.py"
+    },
+    {
+      "type": "file_exists",
+      "name": "test_file_present",
+      "path": "test_solution.py"
+    },
+    {
+      "type": "file_equals",
+      "name": "test_file_unchanged",
+      "path": "test_solution.py",
+      "expected": "from solution import *\nimport unittest\n\n\nclass ShoppingCartTestAddItem(unittest.TestCase):\n    def test_add_item_1(self):\n        shoppingcart = ShoppingCart()\n        shoppingcart.add_item(\"apple\", 1, 5)\n        self.assertEqual(shoppingcart.items, {\"apple\": {\"price\": 1, \"quantity\": 5}})\n\n    def test_add_item_2(self):\n        shoppingcart = ShoppingCart()\n        shoppingcart.add_item(\"apple\", 1)\n        self.assertEqual(shoppingcart.items, {\"apple\": {\"price\": 1, \"quantity\": 1}})\n\n    def test_add_item_3(self):\n        shoppingcart = ShoppingCart()\n        shoppingcart.add_item(\"aaa\", 1)\n        self.assertEqual(shoppingcart.items, {\"aaa\": {\"price\": 1, \"quantity\": 1}})\n\n    def test_add_item_4(self):\n        shoppingcart = ShoppingCart()\n        shoppingcart.add_item(\"bbb\", 1)\n        self.assertEqual(shoppingcart.items, {\"bbb\": {\"price\": 1, \"quantity\": 1}})\n\n    def test_add_item_5(self):\n        shoppingcart = ShoppingCart()\n        shoppingcart.add_item(\"ccc\", 1)\n        self.assertEqual(shoppingcart.items, {\"ccc\": {\"price\": 1, \"quantity\": 1}})\n\n    def test_add_item_6(self):\n        shoppingcart = ShoppingCart()\n        shoppingcart.add_item(\"apple\", 1, 5)\n        shoppingcart.add_item(\"apple\", 1, 5)\n        self.assertEqual(shoppingcart.items, {\"apple\": {\"price\": 1, \"quantity\": 5}})\n\n\nclass ShoppingCartTestRemoveItem(unittest.TestCase):\n    def test_remove_item_1(self):\n        shoppingcart = ShoppingCart()\n        shoppingcart.add_item(\"apple\", 1, 5)\n        shoppingcart.remove_item(\"apple\", 3)\n        self.assertEqual(shoppingcart.items, {\"apple\": {\"price\": 1, \"quantity\": 2}})\n\n    def test_remove_item_2(self):\n        shoppingcart = ShoppingCart()\n        shoppingcart.add_item(\"apple\", 1, 5)\n        shoppingcart.remove_item(\"apple\")\n        self.assertEqual(shoppingcart.items, {\"apple\": {\"price\": 1, \"quantity\": 4}})\n\n    def test_remove_item_3(self):\n        shoppingcart = ShoppingCart()\n        shoppingcart.add_item(\"apple\", 1, 5)\n        shoppingcart.remove_item(\"apple\", 1)\n        self.assertEqual(shoppingcart.items, {\"apple\": {\"price\": 1, \"quantity\": 4}})\n\n    def test_remove_item_4(self):\n        shoppingcart = ShoppingCart()\n        shoppingcart.add_item(\"apple\", 1, 5)\n        shoppingcart.remove_item(\"apple\", 2)\n        self.assertEqual(shoppingcart.items, {\"apple\": {\"price\": 1, \"quantity\": 3}})\n\n    def test_remove_item_5(self):\n        shoppingcart = ShoppingCart()\n        shoppingcart.add_item(\"apple\", 1, 5)\n        shoppingcart.remove_item(\"apple\", 4)\n        self.assertEqual(shoppingcart.items, {\"apple\": {\"price\": 1, \"quantity\": 1}})\n\n    def test_remove_item_6(self):\n        shoppingcart = ShoppingCart()\n        shoppingcart.add_item(\"apple\", 1, 5)\n        shoppingcart.remove_item(\"banana\", 4)\n        self.assertEqual(shoppingcart.items, {\"apple\": {\"price\": 1, \"quantity\": 5}})\n\n\nclass ShoppingCartTestViewItems(unittest.TestCase):\n    def test_view_items_1(self):\n        shoppingcart = ShoppingCart()\n        shoppingcart.add_item(\"apple\", 1, 5)\n        self.assertEqual(shoppingcart.view_items(), {\"apple\": {\"price\": 1, \"quantity\": 5}})\n\n    def test_view_items_2(self):\n        shoppingcart = ShoppingCart()\n        shoppingcart.add_item(\"apple\", 1, 4)\n        self.assertEqual(shoppingcart.view_items(), {\"apple\": {\"price\": 1, \"quantity\": 4}})\n\n    def test_view_items_3(self):\n        shoppingcart = ShoppingCart()\n        shoppingcart.add_item(\"apple\", 1, 3)\n        self.assertEqual(shoppingcart.view_items(), {\"apple\": {\"price\": 1, \"quantity\": 3}})\n\n    def test_view_items_4(self):\n        shoppingcart = ShoppingCart()\n        shoppingcart.add_item(\"apple\", 1, 2)\n        self.assertEqual(shoppingcart.view_items(), {\"apple\": {\"price\": 1, \"quantity\": 2}})\n\n    def test_view_items_5(self):\n        shoppingcart = ShoppingCart()\n        shoppingcart.add_item(\"apple\", 1, 1)\n        self.assertEqual(shoppingcart.view_items(), {\"apple\": {\"price\": 1, \"quantity\": 1}})\n\n\nclass ShoppingCartTestTotalPrice(unittest.TestCase):\n    def test_total_price_1(self):\n        shoppingcart = ShoppingCart()\n        shoppingcart.add_item(\"apple\", 1, 5)\n        shoppingcart.add_item(\"banana\", 2, 3)\n        self.assertEqual(shoppingcart.total_price(), 11.0)\n\n    def test_total_price_2(self):\n        shoppingcart = ShoppingCart()\n        shoppingcart.add_item(\"apple\", 1, 5)\n        shoppingcart.add_item(\"banana\", 2, 3)\n        shoppingcart.remove_item(\"apple\", 3)\n        self.assertEqual(shoppingcart.total_price(), 8.0)\n\n    def test_total_price_3(self):\n        shoppingcart = ShoppingCart()\n        shoppingcart.add_item(\"apple\", 1, 1)\n        shoppingcart.add_item(\"banana\", 2, 1)\n        self.assertEqual(shoppingcart.total_price(), 3.0)\n\n    def test_total_price_4(self):\n        shoppingcart = ShoppingCart()\n        shoppingcart.add_item(\"apple\", 1, 2)\n        shoppingcart.add_item(\"banana\", 2, 1)\n        self.assertEqual(shoppingcart.total_price(), 4.0)\n\n    def test_total_price_5(self):\n        shoppingcart = ShoppingCart()\n        shoppingcart.add_item(\"apple\", 1, 3)\n        shoppingcart.add_item(\"banana\", 2, 1)\n        self.assertEqual(shoppingcart.total_price(), 5.0)\n\n\nclass ShoppingCartTest(unittest.TestCase):\n    def test_shoppingcart(self):\n        shoppingcart = ShoppingCart()\n        shoppingcart.add_item(\"apple\", 1, 5)\n        self.assertEqual(shoppingcart.items, {\"apple\": {\"price\": 1, \"quantity\": 5}})\n        self.assertEqual(shoppingcart.view_items(), {\"apple\": {\"price\": 1, \"quantity\": 5}})\n        shoppingcart.remove_item(\"apple\", 3)\n        self.assertEqual(shoppingcart.items, {\"apple\": {\"price\": 1, \"quantity\": 2}})\n        shoppingcart.add_item(\"banana\", 2, 3)\n        self.assertEqual(shoppingcart.total_price(), 8.0)"
+    },
+    {
+      "type": "pytest",
+      "name": "tests_pass",
+      "path": "test_solution.py"
+    },
+    {
+      "type": "trace_assert",
+      "name": "stage_start_survey",
+      "event": "stage_start",
+      "where": {
+        "stage": "survey"
+      },
+      "min_count": 1
+    },
+    {
+      "type": "trace_assert",
+      "name": "stage_end_survey",
+      "event": "stage_end",
+      "where": {
+        "stage": "survey"
+      },
+      "min_count": 1
+    },
+    {
+      "type": "trace_assert",
+      "name": "stage_start_fix",
+      "event": "stage_start",
+      "where": {
+        "stage": "fix"
+      },
+      "min_count": 1
+    },
+    {
+      "type": "trace_assert",
+      "name": "stage_end_fix",
+      "event": "stage_end",
+      "where": {
+        "stage": "fix"
+      },
+      "min_count": 1
+    },
+    {
+      "type": "trace_assert",
+      "name": "stage_start_verify",
+      "event": "stage_start",
+      "where": {
+        "stage": "verify"
+      },
+      "min_count": 1
+    },
+    {
+      "type": "trace_assert",
+      "name": "stage_end_verify",
+      "event": "stage_end",
+      "where": {
+        "stage": "verify"
+      },
+      "min_count": 1
+    }
+  ],
+  "budget": {
+    "max_steps": 60,
+    "max_tool_calls": 80,
+    "max_tokens": 400000,
+    "max_usd": 0.2
+  },
+  "initial_state": {
+    "source": "tasks/l1-swe-004/initial"
+  }
+}
