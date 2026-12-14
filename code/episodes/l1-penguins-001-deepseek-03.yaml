@@ -7,7 +7,8 @@
     "base_url": "https://api.deepseek.com",
     "api_key_env": "DEEPSEEK_API_KEY",
     "temperature": 0.2,
-    "max_tokens": 8192
+    "max_tokens": 8192,
+    "stream": true
   },
   "planner": {
     "enabled": true,
@@ -17,7 +18,8 @@
     "api_key_env": "DEEPSEEK_API_KEY",
     "temperature": 0.2,
     "max_tokens": 100000,
-    "timeout_s": 120
+    "timeout_s": 120,
+    "stream": true
   },
   "limits": {
     "max_steps": 80,

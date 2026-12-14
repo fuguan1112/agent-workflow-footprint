@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
-from .agent import _strip_fence
+from .agent import _strip_fence, read_sse_completion
 
 
 class PlannerError(RuntimeError):
@@ -154,6 +154,17 @@ class PlanResult:
     system_fingerprint: str | None = None
     cost_usd: float | None = None
     parse_retries: int = 0
+    usage_raw: dict[str, Any] = field(default_factory=dict)
+    messages: list[dict[str, Any]] | None = None
+    messages_sha256: str | None = None
+    request_body_sha256: str | None = None
+    tools_count: int = 0
+    schema_chars: int = 0
+    max_tokens: int | None = None
+    temperature: float | None = None
+    ttft_ms: float | None = None
+    finish_reason: str | None = None
+    truncated: bool = False
 
 
 class Planner:
@@ -196,6 +207,30 @@ class Planner:
         self.max_tokens = int(cfg.get("max_tokens", 900))
         self.timeout_s = float(cfg.get("timeout_s", 120))
         self.tool_names = {str(tool.get("name")) for tool in tools if tool.get("name")}
+        self.last_ttft_ms: float | None = None
+        self._request_meta: dict[str, Any] = {}
+
+    def _capture_request(self, body: dict[str, Any]) -> dict[str, Any]:
+        messages = json.loads(json.dumps(
+            body.get("messages") or [], ensure_ascii=False,
+        ))
+        tools = body.get("tools") or []
+        messages_blob = json.dumps(messages, ensure_ascii=False, sort_keys=True)
+        tools_blob = (
+            json.dumps(tools, ensure_ascii=False, sort_keys=True) if tools else ""
+        )
+        self._request_meta = {
+            "messages": messages,
+            "messages_sha256": hashlib.sha256(messages_blob.encode("utf-8")).hexdigest(),
+            "request_body_sha256": hashlib.sha256(
+                json.dumps(body, ensure_ascii=False, sort_keys=True).encode("utf-8")
+            ).hexdigest(),
+            "tools_count": len(tools),
+            "schema_chars": len(tools_blob),
+            "max_tokens": body.get("max_tokens"),
+            "temperature": body.get("temperature"),
+        }
+        return self._request_meta
 
     def _messages(self) -> list[dict[str, str]]:
         tool_lines = []
@@ -235,11 +270,18 @@ class Planner:
             "temperature": self.temperature,
             "max_tokens": self.max_tokens,
         }
+        stream = bool(self.cfg.get("stream"))
+        if stream:
+            body["stream"] = True
+            body["stream_options"] = {"include_usage": True}
+        self._capture_request(body)
         payload = json.dumps(body).encode("utf-8")
         url = f"{self.base_url}/chat/completions"
         raw: bytes | None = None
+        stream_data: dict[str, Any] | None = None
         t0 = time.perf_counter()
         for attempt in range(3):
+            self.last_ttft_ms = None
             request = urllib.request.Request(
                 url,
                 data=payload,
@@ -247,11 +289,17 @@ class Planner:
             )
             try:
                 with urllib.request.urlopen(request, timeout=self.timeout_s) as response:
-                    raw = response.read()
+                    if stream:
+                        stream_data, _, ttft_ms = read_sse_completion(response, t0)
+                        self.last_ttft_ms = ttft_ms
+                    else:
+                        raw = response.read()
                 break
             except urllib.error.HTTPError as exc:
                 if exc.code not in self.RETRYABLE_STATUS or attempt == 2:
                     raise PlannerError(f"planner HTTP {exc.code}: {exc.reason}") from exc
+                if stream and self.last_ttft_ms is not None:
+                    raise PlannerError(f"planner stream failed mid-response: HTTP {exc.code}") from exc
                 time.sleep(0.5 * (2 ** attempt))
             except (
                 urllib.error.URLError,
@@ -259,9 +307,11 @@ class Planner:
                 ConnectionError,
                 http.client.HTTPException,
             ) as exc:
-                if attempt == 2:
+                if attempt == 2 or (stream and self.last_ttft_ms is not None):
                     raise PlannerError(f"planner request failed: {exc}") from exc
                 time.sleep(0.5 * (2 ** attempt))
+        if stream_data is not None:
+            return stream_data, round((time.perf_counter() - t0) * 1000, 2)
         if raw is None:  # pragma: no cover
             raise PlannerError("planner request failed without a response")
         try:
@@ -328,10 +378,13 @@ class Planner:
             plan["parse_retries"] = parse_retries
             plan["raw_response_hash"] = hashlib.sha256(content.encode("utf-8")).hexdigest()[:16]
             plan["cost_usd"] = self._cost(usage)
+            finish_reason = data["choices"][0].get("finish_reason")
+            request_meta = dict(self._request_meta)
             return PlanResult(
                 plan=plan,
                 content=content,
                 usage=usage,
+                usage_raw=usage,
                 latency_ms=latency_ms,
                 model=self.model,
                 request_id=data.get("id"),
@@ -339,6 +392,16 @@ class Planner:
                 system_fingerprint=data.get("system_fingerprint"),
                 cost_usd=plan["cost_usd"],
                 parse_retries=parse_retries,
+                messages=request_meta.get("messages"),
+                messages_sha256=request_meta.get("messages_sha256"),
+                request_body_sha256=request_meta.get("request_body_sha256"),
+                tools_count=int(request_meta.get("tools_count", 0) or 0),
+                schema_chars=int(request_meta.get("schema_chars", 0) or 0),
+                max_tokens=request_meta.get("max_tokens"),
+                temperature=request_meta.get("temperature"),
+                ttft_ms=self.last_ttft_ms,
+                finish_reason=finish_reason,
+                truncated=False,
             )
         raise PlanParseError(
             f"planner parse failed: {last_error}; content={last_content[:200]!r}"

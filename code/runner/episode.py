@@ -17,11 +17,22 @@ class Action:
     answer: str = ""
     status: str = "ok"
     usage: dict[str, Any] | None = None
+    usage_raw: dict[str, Any] | None = None
     latency_ms: float | None = None
+    ttft_ms: float | None = None
     model: str | None = None
     request_id: str | None = None
     response_model: str | None = None
     system_fingerprint: str | None = None
+    messages: list[dict[str, Any]] | None = None
+    messages_sha256: str | None = None
+    request_body_sha256: str | None = None
+    tools_count: int = 0
+    schema_chars: int = 0
+    max_tokens: int | None = None
+    temperature: float | None = None
+    finish_reason: str | None = None
+    truncated: bool = False
 
 
 @dataclass

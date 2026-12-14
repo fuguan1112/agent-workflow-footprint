@@ -96,6 +96,8 @@ def _check_planner(planner: Any, where: str) -> None:
     _need(isinstance(planner, dict), f"{where}.planner must be an object")
     if "enabled" in planner:
         _need(isinstance(planner["enabled"], bool), f"{where}.planner.enabled must be boolean")
+    if "stream" in planner:
+        _need(isinstance(planner["stream"], bool), f"{where}.planner.stream must be boolean")
     if "pricing" in planner:
         _check_pricing(planner.get("pricing"), f"{where}.planner.pricing")
 
@@ -240,6 +242,8 @@ def validate_episode(episode: Any, *, source: str | Path | None = None) -> dict[
     agent = episode.get("agent")
     _need(isinstance(agent, dict), f"{where}.agent must be an object")
     _need(_non_empty_str(agent.get("kind")), f"{where}.agent.kind must be a non-empty string")
+    if "stream" in agent:
+        _need(isinstance(agent["stream"], bool), f"{where}.agent.stream must be boolean")
 
     tools = episode.get("tools")
     _need(isinstance(tools, list) and tools, f"{where}.tools must be a non-empty array")

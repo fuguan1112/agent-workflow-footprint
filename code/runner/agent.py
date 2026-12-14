@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import http.client
+import hashlib
 import os
 import re
 import time
@@ -111,6 +112,83 @@ def parse_plan(text: str) -> list[str]:
     return steps[:12] or ["完成用户请求"]
 
 
+def read_sse_completion(
+    response: Any, t0: float,
+) -> tuple[dict[str, Any], float, float | None]:
+    """Read one SSE chat-completion stream into the non-stream shape.
+
+    Returns (data, latency_ms, ttft_ms).  TTFT is the arrival of the first
+    non-empty content, reasoning_content, or tool_call delta after the request
+    was sent (reasoning models often emit reasoning_content before content).
+    """
+    content: list[str] = []
+    calls: dict[int, dict[str, Any]] = {}
+    usage: dict[str, Any] | None = None
+    request_id = ""
+    model = ""
+    fingerprint: str | None = None
+    finish_reason: str | None = None
+    ttft_ms: float | None = None
+    for raw_line in response:
+        line = raw_line.decode("utf-8", errors="replace").strip()
+        if not line or line.startswith(":") or not line.startswith("data:"):
+            continue
+        chunk_text = line[5:].strip()
+        if chunk_text == "[DONE]":
+            break
+        try:
+            chunk = json.loads(chunk_text)
+        except json.JSONDecodeError:
+            continue
+        request_id = str(chunk.get("id") or request_id)
+        model = str(chunk.get("model") or model)
+        fingerprint = chunk.get("system_fingerprint") or fingerprint
+        if chunk.get("usage"):
+            usage = chunk["usage"]
+        for choice in chunk.get("choices") or []:
+            if choice.get("finish_reason") is not None:
+                finish_reason = str(choice["finish_reason"])
+            delta = choice.get("delta") or {}
+            if (
+                delta.get("content")
+                or delta.get("reasoning_content")
+                or delta.get("tool_calls")
+            ) and ttft_ms is None:
+                ttft_ms = round((time.perf_counter() - t0) * 1000, 2)
+            text = delta.get("content")
+            if text:
+                content.append(str(text))
+            for call in delta.get("tool_calls") or []:
+                index = int(call.get("index", 0) or 0)
+                slot = calls.setdefault(index, {
+                    "id": "",
+                    "type": "function",
+                    "function": {"name": "", "arguments": ""},
+                })
+                if call.get("id"):
+                    slot["id"] = str(call["id"])
+                fn = call.get("function") or {}
+                if fn.get("name"):
+                    slot["function"]["name"] += str(fn["name"])
+                if fn.get("arguments"):
+                    slot["function"]["arguments"] += str(fn["arguments"])
+    latency_ms = round((time.perf_counter() - t0) * 1000, 2)
+    message: dict[str, Any] = {
+        "role": "assistant",
+        "content": "".join(content),
+    }
+    if calls:
+        message["tool_calls"] = [calls[index] for index in sorted(calls)]
+    data = {
+        "id": request_id,
+        "model": model,
+        "system_fingerprint": fingerprint,
+        "choices": [{"message": message, "finish_reason": finish_reason}],
+        "usage": usage or {},
+    }
+    return data, latency_ms, ttft_ms
+
+
 class OpenAIAgent:
     """Minimal OpenAI-compatible chat-completions client (stdlib only).
 
@@ -149,6 +227,31 @@ class OpenAIAgent:
         # 每拿到一个 tool 结果就回填一条 role=tool，再返回队列里的下一个。
         self.pending_calls: list[dict[str, Any]] = []
         self.last_usage: dict[str, Any] = {}
+        self.last_ttft_ms: float | None = None
+        self._request_meta: dict[str, Any] = {}
+
+    def _capture_request(self, body: dict[str, Any]) -> dict[str, Any]:
+        """Snapshot the exact request shape for replay and billing audits."""
+        messages = json.loads(json.dumps(
+            body.get("messages") or [], ensure_ascii=False,
+        ))
+        tools = body.get("tools") or []
+        messages_blob = json.dumps(messages, ensure_ascii=False, sort_keys=True)
+        tools_blob = (
+            json.dumps(tools, ensure_ascii=False, sort_keys=True) if tools else ""
+        )
+        self._request_meta = {
+            "messages": messages,
+            "messages_sha256": hashlib.sha256(messages_blob.encode("utf-8")).hexdigest(),
+            "request_body_sha256": hashlib.sha256(
+                json.dumps(body, ensure_ascii=False, sort_keys=True).encode("utf-8")
+            ).hexdigest(),
+            "tools_count": len(tools),
+            "schema_chars": len(tools_blob),
+            "max_tokens": body.get("max_tokens"),
+            "temperature": body.get("temperature"),
+        }
+        return self._request_meta
 
     def _schemas(self) -> list[dict[str, Any]]:
         return tool_schemas(self.tools, self.tool_name_map)
@@ -221,6 +324,9 @@ class OpenAIAgent:
         key = os.environ.get(self.api_key_env, "")
         if not key:
             raise RuntimeError(f"missing API key: {self.api_key_env}")
+        self.last_ttft_ms = None
+        if body.get("stream"):
+            return self._post_stream(body, key)
         payload = json.dumps(body).encode("utf-8")
         url = f"{self.base_url}/chat/completions"
         raw: bytes | None = None
@@ -254,6 +360,49 @@ class OpenAIAgent:
         data = json.loads(raw.decode("utf-8"))
         return data, round((time.perf_counter() - t0) * 1000, 2)
 
+    def _post_stream(self, body: dict[str, Any], key: str) -> tuple[dict[str, Any], float]:
+        """Stream one completion so TTFT is measured, then rebuild the message.
+
+        Retries only before the first token delta. A broken stream after that
+        is a real failure, not a transport hiccup to repeat silently.
+        """
+        payload = json.dumps(body).encode("utf-8")
+        url = f"{self.base_url}/chat/completions"
+        t0 = time.perf_counter()
+        for attempt in range(3):
+            self.last_ttft_ms = None
+            request = urllib.request.Request(
+                url,
+                data=payload,
+                headers={
+                    "Content-Type": "application/json",
+                    "Authorization": f"Bearer {key}",
+                    "Accept": "text/event-stream",
+                },
+            )
+            try:
+                with urllib.request.urlopen(request, timeout=180) as response:
+                    return self._read_stream(response, t0)
+            except urllib.error.HTTPError as exc:
+                if exc.code not in self.RETRYABLE_STATUS or attempt == 2:
+                    raise
+                time.sleep(0.5 * (2 ** attempt))
+            except (
+                urllib.error.URLError,
+                TimeoutError,
+                ConnectionError,
+                http.client.HTTPException,
+            ):
+                if attempt == 2 or self.last_ttft_ms is not None:
+                    raise
+                time.sleep(0.5 * (2 ** attempt))
+        raise RuntimeError("stream failed without a response")  # pragma: no cover
+
+    def _read_stream(self, response: Any, t0: float) -> tuple[dict[str, Any], float]:
+        data, latency_ms, ttft_ms = read_sse_completion(response, t0)
+        self.last_ttft_ms = ttft_ms
+        return data, latency_ms
+
     def _plan(self) -> Action:
         self.messages.append({
             "role": "user",
@@ -264,6 +413,10 @@ class OpenAIAgent:
             ),
         })
         body = self._body(max_tokens=int(self.cfg.get("plan_max_tokens", 500)))
+        if self.cfg.get("stream"):
+            body["stream"] = True
+            body["stream_options"] = {"include_usage": True}
+        request_meta = self._capture_request(body)
         data, latency_ms = self._post(body)
         message = data["choices"][0]["message"]
         if message.get("tool_calls"):
@@ -274,12 +427,18 @@ class OpenAIAgent:
         self.last_usage = usage
         self.last_response_meta = self._response_meta(data)
         self.plan_done = True
+        finish_reason = data["choices"][0].get("finish_reason")
         return Action(
             kind="plan",
             steps=parse_plan(content),
             usage=usage,
+            usage_raw=usage,
             latency_ms=latency_ms,
+            ttft_ms=self.last_ttft_ms,
             model=self.model,
+            finish_reason=finish_reason,
+            truncated=False,
+            **request_meta,
             **self.last_response_meta,
         )
 
@@ -291,6 +450,8 @@ class OpenAIAgent:
         latency_ms: float,
         usage: dict[str, Any],
         response_meta: dict[str, Any] | None = None,
+        request_meta: dict[str, Any] | None = None,
+        finish_reason: str | None = None,
     ) -> Action:
         fn = call["function"]
         try:
@@ -304,11 +465,16 @@ class OpenAIAgent:
             tool=self.tool_name_map.get(str(fn.get("name", "")), str(fn.get("name", ""))),
             args=args,
             usage=usage if first else None,
+            usage_raw=usage if first else None,
             latency_ms=latency_ms if first else 0.0,
+            ttft_ms=self.last_ttft_ms if first else None,
             model=self.model if first else None,
             request_id=meta.get("request_id") if first else None,
             response_model=meta.get("response_model") if first else None,
             system_fingerprint=meta.get("system_fingerprint") if first else None,
+            finish_reason=finish_reason if first else None,
+            truncated=False,
+            **(request_meta or {} if first else {}),
         )
 
     def act(self, obs: Observation) -> Action:
@@ -342,10 +508,15 @@ class OpenAIAgent:
         if self.tools:
             extra["tools"] = self._schemas()
             extra["tool_choice"] = "auto"
+        if self.cfg.get("stream"):
+            extra["stream"] = True
+            extra["stream_options"] = {"include_usage": True}
         body = self._body(**extra)
+        request_meta = self._capture_request(body)
 
         data, latency_ms = self._post(body)
         message = data["choices"][0]["message"]
+        finish_reason = data["choices"][0].get("finish_reason")
         usage = data.get("usage") or {}
         self.last_usage = usage
         response_meta = self._response_meta(data)
@@ -361,7 +532,8 @@ class OpenAIAgent:
             self.pending_calls = list(calls[1:])
             return self._action_from_call(
                 calls[0], first=True, latency_ms=latency_ms, usage=usage,
-                response_meta=response_meta,
+                response_meta=response_meta, request_meta=request_meta,
+                finish_reason=finish_reason,
             )
 
         answer = message.get("content", "") or ""
@@ -370,8 +542,13 @@ class OpenAIAgent:
             kind="submit",
             answer=answer,
             usage=usage,
+            usage_raw=usage,
             latency_ms=latency_ms,
+            ttft_ms=self.last_ttft_ms,
             model=self.model,
+            finish_reason=finish_reason,
+            truncated=False,
+            **request_meta,
             **response_meta,
         )
 

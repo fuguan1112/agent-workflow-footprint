@@ -306,6 +306,7 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
     completion_tokens = 0
     cost_usd = 0.0
     llm_calls = 0
+    last_prompt_tokens = 0
     request_ids: list[str] = []
     status = "running"
     budget_reason: str | None = None
@@ -328,7 +329,7 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
         Returns True when the action actually came from a model.  Queued
         tool_calls carry no model and are not separate requests.
         """
-        nonlocal llm_calls, cost_usd, resolved_model_version
+        nonlocal llm_calls, cost_usd, resolved_model_version, last_prompt_tokens
         if not getattr(action, "model", None):
             return False
         priced = delta_cost is not None
@@ -343,6 +344,25 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
             resolved_model_version = version
         if priced:
             cost_usd += round(float(delta_cost), 9)
+        usage = action.usage or {}
+        usage_raw = getattr(action, "usage_raw", None) or usage
+        prompt_now = int(usage_raw.get("prompt_tokens") or 0)
+        cached = None
+        details = usage_raw.get("prompt_tokens_details")
+        if isinstance(details, dict) and details.get("cached_tokens") is not None:
+            cached = int(details.get("cached_tokens") or 0)
+        elif usage_raw.get("prompt_cache_hit_tokens") is not None:
+            cached = int(usage_raw.get("prompt_cache_hit_tokens") or 0)
+        cache_miss = None
+        if usage_raw.get("prompt_cache_miss_tokens") is not None:
+            cache_miss = int(usage_raw.get("prompt_cache_miss_tokens") or 0)
+        elif cached is not None:
+            cache_miss = max(0, prompt_now - cached)
+        context_delta = prompt_now - last_prompt_tokens if prompt_now else None
+        if prompt_now:
+            last_prompt_tokens = prompt_now
+        schema_chars = int(getattr(action, "schema_chars", 0) or 0)
+        tools_count = int(getattr(action, "tools_count", 0) or 0)
         trace.write({
             "type": "llm_call",
             "step_id": step_no,
@@ -355,7 +375,30 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
             "system_fingerprint": fingerprint,
             "request_id": request_id,
             "latency_ms": action.latency_ms,
-            "usage": action.usage,
+            "ttft_ms": getattr(action, "ttft_ms", None),
+            "usage": usage,
+            "usage_raw": usage_raw,
+            "prompt_tokens": prompt_now or None,
+            "completion_tokens": usage_raw.get("completion_tokens"),
+            "total_tokens": usage_raw.get("total_tokens"),
+            "cached_tokens": cached,
+            "cache_miss_tokens": cache_miss,
+            "cache_hit_ratio": (
+                round(cached / prompt_now, 4)
+                if cached is not None and prompt_now > 0 else None
+            ),
+            "context_delta_tokens": context_delta,
+            "messages": getattr(action, "messages", None),
+            "messages_sha256": getattr(action, "messages_sha256", None),
+            "request_body_sha256": getattr(action, "request_body_sha256", None),
+            "tools_count": tools_count,
+            "schema_chars": schema_chars,
+            "schema_tokens_est": round(schema_chars / 4) if schema_chars else 0,
+            "schema_tokens_method": "chars_div_4_estimated",
+            "max_tokens": getattr(action, "max_tokens", None),
+            "temperature": getattr(action, "temperature", None),
+            "finish_reason": getattr(action, "finish_reason", None),
+            "truncated": bool(getattr(action, "truncated", False)),
             "flops_est": None,
             "flops_method": None,
             "cost_usd": round(float(delta_cost), 9) if priced else None,
@@ -479,11 +522,22 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
                 Action(
                     kind="plan",
                     usage=planner_result.usage,
+                    usage_raw=planner_result.usage_raw or planner_result.usage,
                     latency_ms=planner_result.latency_ms,
+                    ttft_ms=planner_result.ttft_ms,
                     model=planner_result.model,
                     request_id=planner_result.request_id,
                     response_model=planner_result.response_model,
                     system_fingerprint=planner_result.system_fingerprint,
+                    messages=planner_result.messages,
+                    messages_sha256=planner_result.messages_sha256,
+                    request_body_sha256=planner_result.request_body_sha256,
+                    tools_count=planner_result.tools_count,
+                    schema_chars=planner_result.schema_chars,
+                    max_tokens=planner_result.max_tokens,
+                    temperature=planner_result.temperature,
+                    finish_reason=planner_result.finish_reason,
+                    truncated=planner_result.truncated,
                 ),
                 0,
                 None,
@@ -901,6 +955,15 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
         ),
         "request_ids": request_ids,
         "temperature": agent_cfg.get("temperature"),
+        "request_config": {
+            "stream": bool(agent_cfg.get("stream", False)),
+            "temperature": agent_cfg.get("temperature"),
+            "max_tokens": agent_cfg.get("max_tokens"),
+            "plan_max_tokens": planner_cfg.get("plan_max_tokens") if planner_enabled else None,
+            "planner_stream": bool(planner_cfg.get("stream", False)) if planner_enabled else None,
+            "planner_temperature": planner_cfg.get("temperature") if planner_enabled else None,
+            "planner_max_tokens": planner_cfg.get("max_tokens") if planner_enabled else None,
+        },
         "tool_versions": tool_versions,
         "agent": episode["agent"],
         "tools": requested,
