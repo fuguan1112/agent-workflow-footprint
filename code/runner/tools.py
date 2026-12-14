@@ -1644,15 +1644,46 @@ class StageAdapter(ToolAdapter):
 
 
 class GateAdapter(ToolAdapter):
-    """Wait for a human decision file written by the operator."""
+    """Gate reviewer: human decision file, scripted/LLM user, or auto smoke."""
 
     manifest = GATE_MANIFEST
     _GATE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 
-    def __init__(self, workspace: str | Path) -> None:
+    def __init__(self, workspace: str | Path, options: dict[str, Any] | None = None) -> None:
         super().__init__(GATE_MANIFEST)
         self.workspace = Path(workspace).resolve()
         self.workspace.mkdir(parents=True, exist_ok=True)
+        self.options = dict(options or {})
+        self.mode = str(self.options.get("mode") or "human")
+        if self.mode not in {"auto", "scripted_user", "llm_user", "human"}:
+            raise ValueError(
+                f"unknown gate mode: {self.mode!r}; allowed=auto, scripted_user, llm_user, human"
+            )
+        self.policy_id = str(self.options.get("policy_id") or "")
+        self.checks = list(self.options.get("checks") or [])
+        self.trace_path = self.options.get("trace_path")
+        self.run_seed = int(self.options.get("run_seed", 0) or 0)
+        self.task_prompt = str(self.options.get("task_prompt") or "")
+        self.llm_config = dict(self.options.get("llm_config") or {})
+        self._simulator: Any = None
+        if self.mode in {"scripted_user", "llm_user"}:
+            from .user_simulator import LLMUser, ScriptedUser, resolve_policy
+            policy = self.options.get("policy")
+            if policy is None:
+                policy_id = self.policy_id or "lenient"
+                self.policy_id = policy_id
+                policy = resolve_policy(policy_id)
+            if self.mode == "scripted_user":
+                self._simulator = ScriptedUser(
+                    policy, self.checks, self.workspace, self.trace_path,
+                    self.run_seed, self.policy_id,
+                )
+            else:
+                self._simulator = LLMUser(
+                    policy, self.checks, self.workspace, self.trace_path,
+                    self.run_seed, self.policy_id, self.task_prompt, self.llm_config,
+                )
+        self._auto_requests: dict[str, int] = {}
         self.last_meta: dict[str, Any] = {}
 
     @staticmethod
@@ -1666,6 +1697,68 @@ class GateAdapter(ToolAdapter):
     def _decision_path(self, gate_id: str) -> Path:
         return self.workspace / "gates" / f"{gate_id}.json"
 
+    def _write_simulated_decision(self, gate_id: str, record: dict[str, Any]) -> str:
+        gate_dir = self.workspace / "gates"
+        gate_dir.mkdir(parents=True, exist_ok=True)
+        path = gate_dir / f"{gate_id}.decision.json"
+        tmp = gate_dir / f".{gate_id}.decision.json.tmp"
+        tmp.write_text(
+            json.dumps(record, ensure_ascii=False, indent=2, sort_keys=True),
+            encoding="utf-8",
+        )
+        tmp.replace(path)
+        return path.relative_to(self.workspace).as_posix()
+
+    def _call_simulated(self, gate_id: str, reason: str) -> str:
+        if self.mode == "auto":
+            request_index = self._auto_requests.get(gate_id, 0)
+            self._auto_requests[gate_id] = request_index + 1
+            record: dict[str, Any] = {
+                "decision": "approve",
+                "gate_id": gate_id,
+                "reason": reason,
+                "by": "auto",
+                "note": "gate_mode_auto",
+                "wait_ms": 0.0,
+                "planned_delay_ms": 0.0,
+                "timed_out": False,
+                "gate_mode": "auto",
+                "gate_actor": "auto",
+                "gate_policy_id": None,
+                "gate_policy_version": None,
+                "gate_simulated": True,
+                "gate_reject_reason": None,
+                "revision_count_after_reject": 0,
+                "request_index": request_index,
+                "approve_if_ok": True,
+                "approve_if_detail": {},
+            }
+        else:
+            record = dict(self._simulator.decide(gate_id, reason=reason))
+        record["gate_decision_file"] = self._write_simulated_decision(gate_id, record)
+        meta: dict[str, Any] = {
+            "gate_id": gate_id,
+            "gate_decision": record["decision"],
+            "gate_wait_ms": record.get("wait_ms", 0.0),
+            "gate_source": record["gate_decision_file"],
+            "gate_mode": record.get("gate_mode", self.mode),
+            "gate_actor": record.get("gate_actor", "auto" if self.mode == "auto" else "simulator"),
+            "gate_policy_id": record.get("gate_policy_id", self.policy_id or None),
+            "gate_policy_version": record.get("gate_policy_version"),
+            "gate_simulated": True,
+            "gate_reject_reason": record.get("gate_reject_reason"),
+            "revision_count_after_reject": record.get("revision_count_after_reject"),
+            "request_index": record.get("request_index"),
+            "planned_delay_ms": record.get("planned_delay_ms"),
+            "gate_decision_file": record["gate_decision_file"],
+            "approve_if_ok": record.get("approve_if_ok"),
+        }
+        for extra in ("prompt_sha256", "llm_model", "llm_temperature"):
+            if extra in record:
+                meta[extra] = record[extra]
+        self.last_meta = meta
+        return json.dumps(record, ensure_ascii=False, sort_keys=True)
+
     def call(self, args: dict[str, Any]) -> str:
         if str(args.get("op", "")) != "request":
             raise ValueError(f"unknown op: {args.get('op')!r}")
@@ -1674,6 +1767,8 @@ class GateAdapter(ToolAdapter):
             raise ValueError("gate_id must be 1-64 letters, digits, dots, dashes or underscores")
         timeout_s = self._clamp(args.get("timeout_s"), 0, 0, 1800)
         reason = str(args.get("reason") or "")[:500]
+        if self.mode != "human":
+            return self._call_simulated(gate_id, reason)
         path = self._decision_path(gate_id)
         started = time.perf_counter()
         while True:
@@ -1685,11 +1780,21 @@ class GateAdapter(ToolAdapter):
                 if decision not in {"approve", "reject", "edit"}:
                     raise ValueError("gate decision must be approve, reject or edit")
                 wait_ms = round((time.perf_counter() - started) * 1000, 3)
+                source = path.relative_to(self.workspace).as_posix()
                 self.last_meta = {
                     "gate_id": gate_id,
                     "gate_decision": decision,
                     "gate_wait_ms": wait_ms,
-                    "gate_source": path.relative_to(self.workspace).as_posix(),
+                    "gate_source": source,
+                    "gate_mode": "human",
+                    "gate_actor": "human",
+                    "gate_policy_id": None,
+                    "gate_policy_version": None,
+                    "gate_simulated": False,
+                    "gate_reject_reason": "human_reject" if decision == "reject" else None,
+                    "revision_count_after_reject": None,
+                    "request_index": None,
+                    "planned_delay_ms": None,
                 }
                 return json.dumps(
                     {
@@ -1699,6 +1804,10 @@ class GateAdapter(ToolAdapter):
                         "by": data.get("by"),
                         "note": data.get("note"),
                         "wait_ms": wait_ms,
+                        "gate_mode": "human",
+                        "gate_actor": "human",
+                        "gate_simulated": False,
+                        "gate_reject_reason": "human_reject" if decision == "reject" else None,
                     },
                     ensure_ascii=False, sort_keys=True,
                 )
@@ -1711,6 +1820,15 @@ class GateAdapter(ToolAdapter):
             "gate_id": gate_id,
             "gate_decision": "pending",
             "gate_wait_ms": wait_ms,
+            "gate_mode": "human",
+            "gate_actor": "human",
+            "gate_policy_id": None,
+            "gate_policy_version": None,
+            "gate_simulated": False,
+            "gate_reject_reason": None,
+            "revision_count_after_reject": None,
+            "request_index": None,
+            "planned_delay_ms": None,
         }
         return json.dumps(
             {
@@ -1719,6 +1837,9 @@ class GateAdapter(ToolAdapter):
                 "reason": reason,
                 "timed_out": True,
                 "wait_ms": wait_ms,
+                "gate_mode": "human",
+                "gate_actor": "human",
+                "gate_simulated": False,
             },
             ensure_ascii=False, sort_keys=True,
         )
@@ -2302,6 +2423,7 @@ def build_registry(
     allowed: list[str],
     tool_options: dict[str, dict[str, Any]] | None = None,
     service_registry: ServiceRegistry | None = None,
+    gate_options: dict[str, Any] | None = None,
 ) -> ToolRegistry:
     """Build the registry for one episode.
 
@@ -2338,7 +2460,7 @@ def build_registry(
         elif name == "stage.mark":
             registry.add(StageAdapter())
         elif name == "gate.request":
-            registry.add(GateAdapter(workspace))
+            registry.add(GateAdapter(workspace, gate_options))
         elif name == "tickets.api":
             registry.add(TicketsApiAdapter(
                 workspace,
@@ -2633,6 +2755,20 @@ class ToolRuntime:
                 "gate_decision": adapter_meta.get("gate_decision"),
                 "gate_wait_ms": adapter_meta.get("gate_wait_ms"),
                 "gate_source": adapter_meta.get("gate_source"),
+                "gate_mode": adapter_meta.get("gate_mode"),
+                "gate_actor": adapter_meta.get("gate_actor"),
+                "gate_policy_id": adapter_meta.get("gate_policy_id"),
+                "gate_policy_version": adapter_meta.get("gate_policy_version"),
+                "gate_simulated": adapter_meta.get("gate_simulated"),
+                "gate_reject_reason": adapter_meta.get("gate_reject_reason"),
+                "revision_count_after_reject": adapter_meta.get("revision_count_after_reject"),
+                "request_index": adapter_meta.get("request_index"),
+                "planned_delay_ms": adapter_meta.get("planned_delay_ms"),
+                "gate_decision_file": adapter_meta.get("gate_decision_file"),
+                "approve_if_ok": adapter_meta.get("approve_if_ok"),
+                "prompt_sha256": adapter_meta.get("prompt_sha256"),
+                "llm_model": adapter_meta.get("llm_model"),
+                "llm_temperature": adapter_meta.get("llm_temperature"),
                 "mock": bool(self._manifests[name].get("mock")),
                 "tool_source": str(self._manifests[name].get("source") or ""),
                 "serialization_ms": serialization_ms,

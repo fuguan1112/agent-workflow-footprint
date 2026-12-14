@@ -103,9 +103,19 @@ episode 的 `host` 配置；在 AutoDL 上跑时设成 `cloud_vm`，资源字段
   trace 记 `network_path=internet`、`network_rtt_ms`。
 - `stage.mark`：`op=start|end` + `stage`，同一 stage 名 start/end 配对；trace 写
   `stage_start` / `stage_end`，带 `stage_duration_ms`。
-- `gate.request`：真实等待人工门。运行中由操作者写 `workspace/gates/<gate_id>.json`
-  （`{"decision":"approve|reject|edit", ...}`），`timeout_s` 内没等到就返回 `pending`；
-  trace 写 `human_gate_open` / `human_gate_decision`。
+- `gate.request`：人工门，四档 `gate_mode`：
+  - `human`（默认）：真实等待操作者写 `workspace/gates/<gate_id>.json`（`{"decision":"approve|reject|edit", ...}`），`timeout_s` 内没等到就返回 `pending`；trace 写 `human_gate_open` / `human_gate_decision`。
+  - `auto`：立即批准，trace 标 `gate_actor=auto`、`gate_simulated=true`。
+  - `scripted_user`：确定性策略决定 `lenient` / `strict` / `random`（或 episode 内自定义 `gate_policy`），按 `approve_if`（`checks` / `stages`）、`delay_ms`、`reject_prob`、`max_revisions` 执行；决策写入 `workspace/gates/<gate_id>.decision.json`。
+  - `llm_user`：用 `gate_llm` 配置的 OpenAI 兼容模型判断，请求/响应落盘 `workspace/gates/<gate_id>.llm.json`（含 `prompt_sha256`、模型、温度、usage）。
+
+  `scripted_user` / `llm_user` 的 `gate_simulated=true`，其等待是策略等待，不能写成真实人类等待；只有 `human` 的等待才是人类等待。
+
+`tool_call`、`human_gate_decision`、`eval.json` 与 `run_meta.json` 记录
+`gate_mode`/`gate_actor`/`gate_policy_id`/`gate_policy_version`/`gate_simulated`/
+`gate_decision`/`gate_wait_ms`/`gate_reject_reason`/`rejection_count`/
+`revision_count_after_reject`/`rework_tokens`/`rework_llm_calls`/`rework_tool_calls`，
+并汇总 `gate_summary`。
 
 `eval.json` / `run_meta.json` 的 `stage_summary` 汇总 stage 数、starts/ends、未闭合 stage、
 总时长和逐 stage 明细。人工门的 `gate_wait_ms` 单独记；工具 `latency_ms` 也包含这段等待，
@@ -114,9 +124,11 @@ episode 的 `host` 配置；在 AutoDL 上跑时设成 `cloud_vm`，资源字段
 ## 复杂任务试点 L1：8 道题
 
 8 道题 = 4 道实证分析（penguins/iris/wine/gapminder）+ 4 道 SWE（l1-swe-001..004）；
-每道 4 阶段 + 1 个人工门。S1–S5 已补齐工具池 profile、请求级 trace、0/5/20/40 校准与
-12 组声明差分探针；产物在 `runs/_calibration/`，运行脚本为 `scripts/calibrate_tools.py`
-与 `scripts/probe_tool_differential.py`。以下以 `l1-penguins-001` 为例。
+每道 4 阶段 + 1 个人工门。S1–S5.5 已补齐工具池 profile、请求级 trace、0/5/20/40 校准、
+12 组声明差分探针和四档用户模拟器（`runner/user_simulator.py`）；校准产物在
+`runs/_calibration/`，运行脚本为 `scripts/calibrate_tools.py` 与
+`scripts/probe_tool_differential.py`。L1 共 25 条 episode（12 scripted + 4 deepseek
+Penguins + 9 条人工门策略）。以下以 `l1-penguins-001` 为例。
 
 任务：复现 Gorman et al. (2014) 的 Palmer Penguins 描述性形态测量，输出
 `analysis/results.json`、`figures/body_mass_by_species_sex.svg` 和六节
@@ -134,8 +146,8 @@ episode 的 `host` 配置；在 AutoDL 上跑时设成 `cloud_vm`，资源字段
     --gate-id pi_review --decision approve --by <operator> --note "checked"
 ```
 
-2026-12-14 用当前 5 条 episode 各跑一次（任务当时是 33 项检查；37 项检查的
-`task.json` 是随后 review 修订，尚未重跑）：
+2026-12-14 用 Penguins 的 5 条 episode 各跑一次（当时是 33 项检查）；随后 `scripted-01`
+在 S1/S5.5 按 37 项检查重跑通过，4 条 deepseek 旧配置未重跑：
 
 | episode | seed | 生效 limits（steps/tools/tokens/USD） | steps / tools / LLM | tokens | cost_usd | 结果 |
 |---|---|---|---|---|---|---|
@@ -151,6 +163,11 @@ seed 方差；它们保留为 2026-12-14 的旧配置产物，不重跑。四条
 `plan_cost_usd` 按 flash 的 `input_per_1m`/`output_per_1m` 折算，因此这些成本数字
 不能当作 canonical 成本；现在四条 episode 已统一为 80/100/1.2M/$0.60，planner 缺
 `planner.pricing` 时新 run 会标 `cost_usd_complete=false`。
+
+人工门策略验证（S5.5）：`l1-penguins-001-gate-{lenient,strict,random}-s{0,1,2}` 共 9 条，全部
+steps=17、tool_calls=15、llm_calls=0；lenient/strict 共 6 条 pass 1.0；random s1 pass 1.0，
+s0/s2 因拒绝后脚本仍按固定顺序 submit 而仅 `gate_approved` 失败（score 0.973，
+`gate_decision=reject`，`rejection_count=1`，rework=0）。
 
 历史运行还暴露过两个失败模式：模型写超大脚本时，单次 completion 的 2048 token
 上限会把 tool call 参数截断成 `{"_raw": ...}`（已用 `agent.max_tokens=8192` 缓解）；
@@ -185,7 +202,10 @@ runs/fs-001-scripted-01/
 
 远端工具的 `tool_call` 额外带 `remote_tool`、`network_path`、`network_rtt_ms`；服务端足迹未采集时
 `remote_server_footprint_null`，不与本地资源混算。`stage.mark` / `gate.request` 的 `tool_call`
-另带 `stage` / `stage_op` / `gate_id` / `gate_decision` / `gate_wait_ms` / `gate_source`。
+另带 `stage` / `stage_op` / `gate_id` / `gate_decision` / `gate_wait_ms` / `gate_source`，
+以及 `gate_mode` / `gate_actor` / `gate_policy_id` / `gate_policy_version` / `gate_simulated` /
+`gate_reject_reason` / `revision_count_after_reject` / `request_index` / `planned_delay_ms` /
+`gate_decision_file` / `approve_if_ok` / `prompt_sha256` / `llm_model` / `llm_temperature`。
 
 `llm_call` 每个真实 provider 请求一条（plan、每批 `tool_calls`、submit），带 `request_id`、
 `model`、`model_version`、`usage`、`latency_ms`；`cost_usd` 是本次调用的增量，
@@ -213,7 +233,7 @@ code/
   runner/           # 编排器 / agent / tools / observe / eval
   tasks/            # 任务合同 + 初始 workspace（L0 三族 38 题 + 复杂任务试点）
   episodes/         # 运行配置（scripted / deepseek）+ 脚本化动作
-  tests/            # 冒烟、mocked OpenAI、工具、策略、服务生命周期、远端、阶段/人工门、S1–S5（162 条）
+  tests/            # 冒烟、mocked OpenAI、工具、策略、服务生命周期、远端、阶段/人工门、S1–S5.5（182 条）
   scripts/          # 按任务族验收、审计、DAG 查看
   .vscode/          # 解释器与编码设置
   requirements.txt

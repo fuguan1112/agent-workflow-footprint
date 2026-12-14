@@ -12,6 +12,8 @@ from pathlib import Path
 from typing import Any
 
 from .tool_pool import PROFILES
+from .user_simulator import GATE_MODES, resolve_policy
+from .user_simulator import GATE_MODES, resolve_policy, validate_policy
 
 SUCCESS_CHECK_TYPES = {
     "file_equals",
@@ -100,6 +102,55 @@ def _check_planner(planner: Any, where: str) -> None:
         _need(isinstance(planner["stream"], bool), f"{where}.planner.stream must be boolean")
     if "pricing" in planner:
         _check_pricing(planner.get("pricing"), f"{where}.planner.pricing")
+
+
+def _check_gate(episode: dict[str, Any], where: str) -> None:
+    gate_mode = episode.get("gate_mode", "human")
+    _need(
+        isinstance(gate_mode, str) and gate_mode in GATE_MODES,
+        f"{where}.gate_mode must be one of auto/scripted_user/llm_user/human",
+    )
+    policy_id = episode.get("gate_policy_id")
+    if policy_id is not None:
+        _need(
+            _non_empty_str(policy_id),
+            f"{where}.gate_policy_id must be a non-empty string",
+        )
+    if gate_mode in {"scripted_user", "llm_user"} or policy_id is not None:
+        chosen = policy_id or "lenient"
+        try:
+            resolve_policy(chosen)
+        except ValueError as exc:
+            raise ContractError(f"{where}.gate_policy_id: {exc}") from exc
+    gate_policy = episode.get("gate_policy")
+    if gate_policy is not None:
+        try:
+            validate_policy(gate_policy, f"{where}.gate_policy")
+        except ValueError as exc:
+            raise ContractError(str(exc)) from exc
+    gate_llm = episode.get("gate_llm")
+    if gate_llm is not None:
+        _need(isinstance(gate_llm, dict), f"{where}.gate_llm must be an object")
+        for key in ("base_url", "model", "api_key_env"):
+            if key in gate_llm:
+                _need(
+                    _non_empty_str(gate_llm[key]),
+                    f"{where}.gate_llm.{key} must be a non-empty string",
+                )
+        if "temperature" in gate_llm:
+            value = gate_llm["temperature"]
+            _need(
+                isinstance(value, (int, float))
+                and not isinstance(value, bool)
+                and 0.0 <= value <= 2.0,
+                f"{where}.gate_llm.temperature must be in [0, 2]",
+            )
+        if "max_tokens" in gate_llm:
+            value = gate_llm["max_tokens"]
+            _need(
+                isinstance(value, int) and not isinstance(value, bool) and value > 0,
+                f"{where}.gate_llm.max_tokens must be a positive integer",
+            )
 
 
 def _check_success_check(checks: Any, where: str) -> None:
@@ -259,6 +310,8 @@ def validate_episode(episode: Any, *, source: str | Path | None = None) -> dict[
             f"{where}.tool_profile must be one of oracle/pool20/pool40",
         )
 
+    _check_gate(episode, where)
+
     limits = episode.get("limits")
     _need(isinstance(limits, dict), f"{where}.limits must be an object")
     for key, value in limits.items():
@@ -287,6 +340,52 @@ def validate_episode(episode: Any, *, source: str | Path | None = None) -> dict[
             _need(
                 isinstance(hz, (int, float)) and not isinstance(hz, bool) and 0 < hz <= 200,
                 f"{where}.sampling.hz must be in (0, 200]",
+            )
+
+    gate_mode = episode.get("gate_mode", "human")
+    _need(
+        isinstance(gate_mode, str) and gate_mode in GATE_MODES,
+        f"{where}.gate_mode must be one of {'/'.join(GATE_MODES)}",
+    )
+    gate_policy_id = episode.get("gate_policy_id")
+    if gate_mode in {"scripted_user", "llm_user"}:
+        if gate_policy_id is None:
+            gate_policy_id = "lenient"
+        _need(
+            _non_empty_str(gate_policy_id),
+            f"{where}.gate_policy_id must be a non-empty string",
+        )
+        try:
+            resolve_policy(str(gate_policy_id))
+        except ValueError as exc:
+            raise ContractError(
+                f"{where}.gate_policy_id is invalid: {exc}"
+            ) from exc
+    elif gate_policy_id is not None:
+        _need(
+            _non_empty_str(gate_policy_id),
+            f"{where}.gate_policy_id must be a non-empty string when provided",
+        )
+    gate_llm = episode.get("gate_llm")
+    if gate_llm is not None:
+        _need(isinstance(gate_llm, dict), f"{where}.gate_llm must be an object")
+        for key in ("base_url", "model", "api_key_env"):
+            if key in gate_llm:
+                _need(
+                    _non_empty_str(gate_llm[key]),
+                    f"{where}.gate_llm.{key} must be a non-empty string",
+                )
+        if "temperature" in gate_llm:
+            value = gate_llm["temperature"]
+            _need(
+                isinstance(value, (int, float)) and not isinstance(value, bool) and value >= 0,
+                f"{where}.gate_llm.temperature must be a non-negative number",
+            )
+        if "max_tokens" in gate_llm:
+            value = gate_llm["max_tokens"]
+            _need(
+                isinstance(value, int) and not isinstance(value, bool) and value > 0,
+                f"{where}.gate_llm.max_tokens must be a positive integer",
             )
 
     return episode

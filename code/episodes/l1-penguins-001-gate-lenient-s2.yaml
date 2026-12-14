@@ -1,0 +1,24 @@
+{
+  "episode_id": "l1-penguins-001-gate-lenient-s2",
+  "task": "tasks/l1-penguins-001/task.json",
+  "agent": {
+    "kind": "scripted",
+    "script": "episodes/l1-penguins-001.script.json"
+  },
+  "limits": {
+    "max_steps": 40,
+    "max_tool_calls": 60,
+    "max_tokens": 0,
+    "max_usd": 0
+  },
+  "tools": [
+    "filesystem.mcp",
+    "python.local",
+    "stage.mark",
+    "gate.request"
+  ],
+  "parallelism": 1,
+  "seed": 2,
+  "gate_mode": "scripted_user",
+  "gate_policy_id": "lenient"
+}

@@ -5,7 +5,7 @@
 **Record not only what an LLM agent answered, but how it planned, what it executed, and what each node cost in time and space.**
 
 [![Python](https://img.shields.io/badge/python-3.12-blue.svg)](https://www.python.org/)
-[![Tests](https://img.shields.io/badge/tests-162%20passed-brightgreen.svg)](#quick-start)
+[![Tests](https://img.shields.io/badge/tests-182%20passed-brightgreen.svg)](#quick-start)
 [![Tasks](https://img.shields.io/badge/tasks-38-9cf.svg)](#task-families)
 [![Milestone](https://img.shields.io/badge/milestone-B1%20accepted-informational.svg)](#results)
 
@@ -46,7 +46,7 @@ measurement and remote-tool calls work:
 
 - 38 formal tasks: 31 code repair, 4 customer tickets, 3 data reconciliation;
   plus one `fs-001` smoke task.
-- 64 episode configs (48 base + 16 L1: 12 scripted + 4 deepseek Penguins) and
+- 73 episode configs (48 base + 25 L1: 12 scripted + 4 deepseek Penguins + 9 human-gate policies) and
   40 canonical `eval.json` files (one per formal task, plus two smoke runs).
 - Tool forms across files, SQLite, Git, pytest, MCP and an HTTP ticket service.
 - Already in place: plan track, execution trace, node-level footprint,
@@ -54,10 +54,11 @@ measurement and remote-tool calls work:
   and remote RTT statistics.
 - The L1 complex-task pilot now has 8 tasks: 4 empirical-analysis tasks
   (penguins/iris/wine/gapminder) and 4 SWE tasks, each with four stages and one
-  human gate; there are 16 L1 episode configs (12 scripted + 4 deepseek
-  Penguins). The five older-protocol Penguins runs all passed 33 checks (1.0);
-  the task was later extended to 37 checks and not rerun. S1–S5 cover the tool
-  profile, request-level trace, 0/5/20/40 calibration and 12 differential probes.
+  human gate; there are 25 L1 episode configs (12 scripted + 4 deepseek
+  Penguins + 9 human-gate policies). The four older-protocol Penguins LLM runs
+  passed 33 checks (1.0); `scripted-01` was rerun and passed 37 checks. S1–S5.5
+  cover the tool profile, request-level trace, 0/5/20/40 calibration, 12
+  differential probes and four gate modes (auto / scripted_user / llm_user / human).
 
 These controlled tasks are **not** complex tasks themselves; they are the
 measurement base. Complex-task families have started: L1 (four stages, one
@@ -136,7 +137,7 @@ Run one episode:
 .venv/Scripts/python.exe -m runner.cli run --episode episodes/customer-tickets-001-deepseek-02.yaml --force
 ```
 
-Run the test suite (162 tests):
+Run the test suite (182 tests):
 
 ```bash
 .venv/Scripts/python.exe -m unittest discover -s tests -v

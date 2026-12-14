@@ -24,6 +24,7 @@ from .provenance import git_commit_info
 from .service_registry import ServiceRegistry, preflight_services
 from .tools import ToolRuntime, build_registry, extract_initial_archive, snapshot_dir
 from .tool_pool import MOCK_MANIFESTS, PROFILES, resolve_profile
+from .user_simulator import summarize_gate_events
 
 # Fallback only: task.budget and episode.limits should set an explicit budget.
 # These defaults match the common B1 task size instead of silently truncating a
@@ -218,6 +219,35 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
     trace = TraceWriter(run_dir, episode_id)
     ehash = env_hash()
     seed = int(episode.get("seed", task.get("seed", 0)) or 0)
+    gate_mode = str(episode.get("gate_mode") or "human")
+    gate_policy_id: str | None = episode.get("gate_policy_id")
+    gate_policy: dict[str, Any] | None = None
+    gate_policy_version: str | None = None
+    if gate_mode in {"scripted_user", "llm_user"}:
+        from .user_simulator import resolve_policy, validate_policy
+        custom_policy = episode.get("gate_policy")
+        if custom_policy is not None:
+            gate_policy = validate_policy(custom_policy, "episode.gate_policy")
+            gate_policy_id = str(gate_policy_id) if gate_policy_id else "custom"
+        else:
+            gate_policy_id = str(gate_policy_id or "lenient")
+            gate_policy = resolve_policy(gate_policy_id)
+        gate_policy_version = gate_policy.get("version")
+    else:
+        gate_policy_id = str(gate_policy_id) if gate_policy_id else None
+    gate_actor = "human" if gate_mode == "human" else ("auto" if gate_mode == "auto" else "simulator")
+    gate_simulated = gate_mode != "human"
+    gate_llm = episode.get("gate_llm") if isinstance(episode.get("gate_llm"), dict) else {}
+    gate_options = {
+        "mode": gate_mode,
+        "policy_id": gate_policy_id,
+        "policy": gate_policy,
+        "checks": task.get("success_check", []),
+        "trace_path": trace.path,
+        "run_seed": seed,
+        "task_prompt": task.get("prompt", ""),
+        "llm_config": gate_llm,
+    }
     agent_cfg = episode.get("agent", {})
     model = agent_cfg.get("model")
     configured_model_version = agent_cfg.get("model_version")
@@ -258,6 +288,7 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
             })
     registry = build_registry(
         workspace, initial_source, requested, tool_options, service_registry=services,
+        gate_options=gate_options,
     )
     tool_versions = registry.tool_versions()
     manifests = registry.manifests()
@@ -436,6 +467,12 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
         "schema_tokens_method": "chars_div_4_estimated",
         "env_hash": ehash,
         "plan_track": plan_track,
+        "gate_mode": gate_mode,
+        "gate_actor": gate_actor,
+        "gate_policy_id": gate_policy_id,
+        "gate_policy_version": gate_policy_version,
+        "gate_simulated": gate_simulated,
+        "gate_policy": gate_policy,
         "limits": effective_limits,
         "pricing": pricing if pricing_known else None,
         "permissions": permissions,
@@ -667,11 +704,16 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
                         "gate_id": str(action_args.get("gate_id") or ""),
                         "reason": str(action_args.get("reason") or "")[:500],
                         "timeout_s": action_args.get("timeout_s", 0),
+                        "gate_mode": gate_mode,
+                        "gate_actor": gate_actor,
+                        "gate_policy_id": gate_policy_id,
+                        "gate_policy_version": gate_policy_version,
+                        "gate_simulated": gate_simulated,
                         "status": "pending",
                     })
                 tool_calls += 1
                 obs = tools.call(action.tool or "", action.args)
-                trace.write({
+                tool_event = {
                     "type": "tool_call",
                     "step_id": step,
                     "node_id": f"n{step}",
@@ -709,7 +751,19 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
                     "error": obs.error,
                     "content_len": len(obs.content),
                     "content_preview": obs.content[:500],
-                })
+                }
+                if action.tool == "gate.request":
+                    for key in (
+                        "gate_id", "gate_mode", "gate_actor", "gate_policy_id",
+                        "gate_policy_version", "gate_simulated", "gate_decision",
+                        "gate_wait_ms", "gate_reject_reason",
+                        "revision_count_after_reject", "gate_decision_file",
+                        "gate_source", "planned_delay_ms", "request_index",
+                        "approve_if_ok", "prompt_sha256", "llm_model",
+                        "llm_temperature",
+                    ):
+                        tool_event[key] = obs.meta.get(key)
+                trace.write(tool_event)
                 if obs.status == "ok" and action.tool == "stage.mark":
                     try:
                         stage_payload = json.loads(obs.content)
@@ -750,6 +804,8 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
                         gate_payload = json.loads(obs.content) if obs.status == "ok" else {}
                     except (TypeError, json.JSONDecodeError):
                         gate_payload = {}
+                    gate_meta = obs.meta if isinstance(obs.meta, dict) else {}
+                    gate_wait_ms = gate_payload.get("wait_ms", gate_meta.get("gate_wait_ms"))
                     trace.write({
                         "type": "human_gate_decision",
                         "step_id": step,
@@ -761,9 +817,42 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
                             or ""
                         ),
                         "decision": gate_payload.get("decision", "error" if obs.status != "ok" else None),
-                        "wait_ms": gate_payload.get("wait_ms"),
+                        "wait_ms": gate_wait_ms,
+                        "gate_wait_ms": gate_wait_ms,
+                        "planned_delay_ms": gate_payload.get(
+                            "planned_delay_ms", gate_meta.get("planned_delay_ms")
+                        ),
                         "timed_out": bool(gate_payload.get("timed_out", False)),
                         "by": gate_payload.get("by"),
+                        "gate_mode": gate_payload.get("gate_mode", gate_meta.get("gate_mode", gate_mode)),
+                        "gate_actor": gate_payload.get("gate_actor", gate_meta.get("gate_actor", gate_actor)),
+                        "gate_policy_id": gate_payload.get(
+                            "gate_policy_id", gate_meta.get("gate_policy_id", gate_policy_id)
+                        ),
+                        "gate_policy_version": gate_payload.get(
+                            "gate_policy_version", gate_meta.get("gate_policy_version", gate_policy_version)
+                        ),
+                        "gate_simulated": bool(
+                            gate_payload.get("gate_simulated", gate_meta.get("gate_simulated", gate_simulated))
+                        ),
+                        "gate_reject_reason": gate_payload.get(
+                            "gate_reject_reason", gate_meta.get("gate_reject_reason")
+                        ),
+                        "revision_count_after_reject": gate_payload.get(
+                            "revision_count_after_reject",
+                            gate_meta.get("revision_count_after_reject"),
+                        ),
+                        "request_index": gate_payload.get("request_index", gate_meta.get("request_index")),
+                        "approve_if_ok": gate_payload.get("approve_if_ok", gate_meta.get("approve_if_ok")),
+                        "prompt_sha256": gate_payload.get("prompt_sha256", gate_meta.get("prompt_sha256")),
+                        "llm_model": gate_payload.get("llm_model", gate_meta.get("llm_model")),
+                        "llm_temperature": gate_payload.get(
+                            "llm_temperature", gate_meta.get("llm_temperature")
+                        ),
+                        "gate_decision_file": gate_payload.get(
+                            "gate_decision_file", gate_meta.get("gate_decision_file")
+                        ),
+                        "gate_source": gate_meta.get("gate_source"),
                         "error": obs.error,
                         "status": obs.status,
                     })
@@ -885,6 +974,13 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
     })
     rtt_stats = network_rtt_stats(tool_call_events)
     stage_stats = stage_summary(trace_events)
+    gate_summary = summarize_gate_events(
+        trace_events,
+        gate_mode=gate_mode,
+        gate_policy_id=gate_policy_id,
+        gate_simulated=gate_simulated,
+        gate_actor=gate_actor,
+    )
     evaluation.update({
         "task_id": task["task_id"],
         "episode_id": episode_id,
@@ -903,6 +999,19 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
         "network_rtt_ms": None if rtt_stats is None else rtt_stats["p50"],
         "network_rtt_stats": rtt_stats,
         "stage_summary": stage_stats,
+        "gate_mode": gate_summary["gate_mode"],
+        "gate_policy_id": gate_summary["gate_policy_id"],
+        "gate_actor": gate_summary["gate_actor"],
+        "gate_simulated": gate_summary["gate_simulated"],
+        "gate_wait_ms": gate_summary["gate_wait_ms"],
+        "gate_decision": gate_summary["gate_decision"],
+        "gate_reject_reason": gate_summary["gate_reject_reason"],
+        "rejection_count": gate_summary["rejection_count"],
+        "revision_count_after_reject": gate_summary["revision_count_after_reject"],
+        "rework_tokens": gate_summary["rework_tokens"],
+        "rework_llm_calls": gate_summary["rework_llm_calls"],
+        "rework_tool_calls": gate_summary["rework_tool_calls"],
+        "gate_summary": gate_summary,
         "cost": {
             "plan_usd": round(float(plan_cost), 9) if plan_cost is not None else None,
             "exec_usd": exec_cost,
@@ -997,6 +1106,19 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
         "network_rtt_ms": None if rtt_stats is None else rtt_stats["p50"],
         "network_rtt_stats": rtt_stats,
         "stage_summary": stage_stats,
+        "gate_mode": gate_summary["gate_mode"],
+        "gate_policy_id": gate_summary["gate_policy_id"],
+        "gate_actor": gate_summary["gate_actor"],
+        "gate_simulated": gate_summary["gate_simulated"],
+        "gate_wait_ms": gate_summary["gate_wait_ms"],
+        "gate_decision": gate_summary["gate_decision"],
+        "gate_reject_reason": gate_summary["gate_reject_reason"],
+        "rejection_count": gate_summary["rejection_count"],
+        "revision_count_after_reject": gate_summary["revision_count_after_reject"],
+        "rework_tokens": gate_summary["rework_tokens"],
+        "rework_llm_calls": gate_summary["rework_llm_calls"],
+        "rework_tool_calls": gate_summary["rework_tool_calls"],
+        "gate_summary": gate_summary,
         "remote_tool_calls": len(remote_events),
         "remote_server_footprint_null": sum(
             1 for event in remote_events if event.get("server_footprint") is None
