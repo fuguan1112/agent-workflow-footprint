@@ -1642,7 +1642,7 @@ class GateAdapter(ToolAdapter):
         started = time.perf_counter()
         while True:
             if path.is_file():
-                data = json.loads(path.read_text(encoding="utf-8"))
+                data = json.loads(path.read_text(encoding="utf-8-sig"))
                 if not isinstance(data, dict):
                     raise ValueError("gate decision must be a JSON object")
                 decision = str(data.get("decision") or "").strip().lower()

@@ -6,7 +6,8 @@
     "model": "deepseek-flash",
     "base_url": "https://api.deepseek.com",
     "api_key_env": "DEEPSEEK_API_KEY",
-    "temperature": 0.2
+    "temperature": 0.2,
+    "max_tokens": 8192
   },
   "planner": {
     "enabled": true,
@@ -19,10 +20,10 @@
     "timeout_s": 120
   },
   "limits": {
-    "max_steps": 50,
-    "max_tool_calls": 70,
-    "max_tokens": 500000,
-    "max_usd": 0.35
+    "max_steps": 80,
+    "max_tool_calls": 100,
+    "max_tokens": 1200000,
+    "max_usd": 0.60
   },
   "pricing": {
     "input_per_1m": 0.28,

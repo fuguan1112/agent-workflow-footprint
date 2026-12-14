@@ -13,6 +13,7 @@ from typing import Any
 
 SUCCESS_CHECK_TYPES = {
     "file_equals",
+    "file_sha256",
     "json_equals",
     "file_exists",
     "contains",
@@ -25,6 +26,7 @@ SUCCESS_CHECK_TYPES = {
 
 SUCCESS_CHECK_REQUIRED: dict[str, tuple[str, ...]] = {
     "file_equals": ("path", "expected"),
+    "file_sha256": ("path", "sha256"),
     "json_equals": ("path", "expected"),
     "file_exists": ("path",),
     "contains": ("path", "value"),
@@ -73,6 +75,29 @@ def _check_budget(budget: Any, where: str) -> None:
         )
 
 
+def _check_pricing(pricing: Any, where: str) -> None:
+    if pricing is None:
+        return
+    _need(isinstance(pricing, dict), f"{where} must be an object")
+    for key in ("input_per_1m", "output_per_1m"):
+        if key in pricing:
+            value = pricing[key]
+            _need(
+                isinstance(value, (int, float)) and not isinstance(value, bool) and value >= 0,
+                f"{where}.{key} must be a non-negative number",
+            )
+
+
+def _check_planner(planner: Any, where: str) -> None:
+    if planner is None:
+        return
+    _need(isinstance(planner, dict), f"{where}.planner must be an object")
+    if "enabled" in planner:
+        _need(isinstance(planner["enabled"], bool), f"{where}.planner.enabled must be boolean")
+    if "pricing" in planner:
+        _check_pricing(planner.get("pricing"), f"{where}.planner.pricing")
+
+
 def _check_success_check(checks: Any, where: str) -> None:
     _need(isinstance(checks, list), f"{where}.success_check must be an array")
     for index, check in enumerate(checks):
@@ -89,6 +114,12 @@ def _check_success_check(checks: Any, where: str) -> None:
         for field in ("path", "db", "base_url", "module"):
             if field in check:
                 _need(_non_empty_str(check[field]), f"{prefix}.{field} must be a non-empty string")
+        if kind == "file_sha256":
+            digest = check.get("sha256")
+            _need(
+                isinstance(digest, str) and re.fullmatch(r"[0-9a-fA-F]{64}", digest) is not None,
+                f"{prefix}.sha256 must be a 64-character hex digest",
+            )
         if kind == "http_state":
             _need(
                 any(key in check for key in ("expected", "expected_subset", "expected_status")),
@@ -155,11 +186,7 @@ def validate_task(task: Any, *, source: str | Path | None = None) -> dict[str, A
             f"{where}.tool_options values must be objects",
         )
 
-    planner = task.get("planner")
-    if planner is not None:
-        _need(isinstance(planner, dict), f"{where}.planner must be an object")
-        if "enabled" in planner:
-            _need(isinstance(planner["enabled"], bool), f"{where}.planner.enabled must be boolean")
+    _check_planner(task.get("planner"), where)
 
     world = task.get("world")
     if world is not None:
@@ -221,16 +248,8 @@ def validate_episode(episode: Any, *, source: str | Path | None = None) -> dict[
                 f"{where}.limits.{key} must be a non-negative number",
             )
 
-    pricing = episode.get("pricing")
-    if pricing is not None:
-        _need(isinstance(pricing, dict), f"{where}.pricing must be an object")
-        for key in ("input_per_1m", "output_per_1m"):
-            if key in pricing:
-                value = pricing[key]
-                _need(
-                    isinstance(value, (int, float)) and not isinstance(value, bool) and value >= 0,
-                    f"{where}.pricing.{key} must be a non-negative number",
-                )
+    _check_pricing(episode.get("pricing"), f"{where}.pricing")
+    _check_planner(episode.get("planner"), where)
 
     tool_options = episode.get("tool_options")
     if tool_options is not None:

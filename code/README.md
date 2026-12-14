@@ -76,10 +76,16 @@ episode 的 `host` 配置；在 AutoDL 上跑时设成 `cloud_vm`，资源字段
   ```json
   "pricing": {"input_per_1m": 0.28, "output_per_1m": 0.42}
   ```
-  这是按 DeepSeek 公开价填的示例，价格变了改这里。没有 `pricing` 时写
-  `budget_unenforced` 事件、`run_meta.cost_usd=null`，不会假装已经控住美元预算。
+  这是当前 episode 使用的固定单价，没有缓存分层价，缓存命中的输入 token 也按
+  `input_per_1m` 计。价格变了改这里。没有 `pricing` 时写 `budget_unenforced` 事件
+  （`reason=no_pricing`）、`run_meta.cost_usd=null`，不会假装已经控住美元预算。
+- planner 用不同模型时可在 `planner.pricing` 单独填单价；未填且模型与 agent 不同时，
+  planner 费用记 `null`，`run_meta.cost_usd` / `eval.cost.total_usd` 也为 `null`，
+  `run_meta.cost_usd_complete=false`，写 `budget_unenforced`（`reason=planner_pricing_missing`），
+  美元预算不强制执行；token 仍完整累计。planner 与 agent 同模型时复用 agent 的 `pricing`。
 - `max_steps` / `max_tool_calls` / `max_tokens` / `max_usd` 任一耗尽都会写
-  `budget_exhausted`（带 `reason`），不会静默结束。
+  `budget_exhausted`（带 `reason`），同时记 `error_class=budget`、`eval.status=error`、
+  `score=0`；预算耗尽不计入能力失败或成功率。
 - `task.json` 的 `budget` 是上限，`episode.limits` 只能收紧：同键取较小值，`0`/`null`
   视为“未配置”，实际生效值与来源记在 `run_meta.limits` / `run_meta.limits_sources`。
 - 工具调用前按 manifest 的 `input_schema` 校验必填字段、类型与枚举；不合格的调用返回
@@ -110,7 +116,8 @@ episode 的 `host` 配置；在 AutoDL 上跑时设成 `cloud_vm`，资源字段
 任务：复现 Gorman et al. (2014) 的 Palmer Penguins 描述性形态测量，输出
 `analysis/results.json`、`figures/body_mass_by_species_sex.svg` 和六节
 `report/report.md`。任务合同固定 4 个阶段（`data_check` / `analysis` / `figure` / `report`）
-和 1 个人工门（`pi_review`），共 33 项检查。
+和 1 个人工门（`pi_review`），当前共 37 项检查（33 项内容/轨迹检查 + 4 项
+`file_sha256` 初始文件只读检查）。
 
 ```powershell
 # 不需要 API key：验证任务合同、阶段、人工门和判分链路
@@ -122,23 +129,28 @@ episode 的 `host` 配置；在 AutoDL 上跑时设成 `cloud_vm`，资源字段
     --gate-id pi_review --decision approve --by <operator> --note "checked"
 ```
 
-2026-12-13 的预算阶梯（同一任务、`deepseek-flash`、`deepseek-v4-pro` 计划轨）：
+2026-12-14 用当前 5 条 episode 各跑一次（任务当时是 33 项检查；37 项检查的
+`task.json` 是随后 review 修订，尚未重跑）：
 
-- 200k token：`budget_exhausted`，score 0.5294，只完成 results。
-- 500k token：`budget_exhausted`，score 0.7619，results + SVG 完成，report 未开始。
-- 800k token + `agent.max_tokens=8192`：`submitted`，score 1.0，35 步 / 34 次工具 /
-  26 次 LLM / 355,516 token / $0.1104；4 个 stage 全闭合，人工门等待 70.0 秒。
-- 同一预算、seed=1：`submitted`，score 1.0，30 步 / 29 次工具 / 21 次 LLM /
-  272,639 token / $0.0821；4 个 stage 全闭合，人工门等待 24.1 秒；只剩 1 次
-  `python.local` 漏 `op` 的 policy 错误，UTF-8 错误未再出现。
+| episode | seed | 生效 limits（steps/tools/tokens/USD） | steps / tools / LLM | tokens | cost_usd | 结果 |
+|---|---|---|---|---|---|---|
+| `l1-penguins-001-scripted-01` | 0 | 40/60/1.2M/$0.60 | 17 / 15 / 0 | 0 | null | pass 1.0 |
+| `l1-penguins-001-deepseek-01` | 0 | 80/100/1.2M/$0.60 | 42 / 41 / 36 | 768,843 | $0.224239 | pass 1.0 |
+| `l1-penguins-001-deepseek-02` | 0 | 50/70/500k/$0.35 | 38 / 37 / 34 | 473,208 | $0.140647 | pass 1.0 |
+| `l1-penguins-001-deepseek-03` | 0 | 60/80/800k/$0.50 | 32 / 31 / 25 | 261,929 | $0.082887 | pass 1.0 |
+| `l1-penguins-001-deepseek-04` | 1 | 60/80/800k/$0.50 | 28 / 27 / 19 | 156,110 | $0.052383 | pass 1.0 |
 
-两个 seed 都通过，但 token 相差约 30%（355,516 vs 272,639），执行节点 34 vs 29，
-计划边 F1 0.0588 vs 0.0；同一任务内的轨迹方差已经可见，不能把单次运行当成稳定值。
+四条 LLM run 都通过 33 项检查，但预算和 seed 不一致，不能当成同协议固定矩阵或
+seed 方差；它们保留为 2026-12-14 的旧配置产物，不重跑。四条的计划均为
+`plan_relation=diverged`。这些 run 的 planner 是 `deepseek-v4-pro`，当时没有单独定价，
+`plan_cost_usd` 按 flash 的 `input_per_1m`/`output_per_1m` 折算，因此这些成本数字
+不能当作 canonical 成本；现在四条 episode 已统一为 80/100/1.2M/$0.60，planner 缺
+`planner.pricing` 时新 run 会标 `cost_usd_complete=false`。
 
-这次运行也暴露了两个可测的失败模式：模型写超大脚本时，单次 completion 的 2048 token
-上限会把 tool call 参数截断成 `{"_raw": ...}`；以及 MCP stdio 在 Windows 默认代码页下
-遇到 `−`（U+2212）会报 `UnicodeEncodeError`。前者用 `agent.max_tokens=8192` 缓解，
-后者已在 `McpToolAdapter` / `mcp_servers/common.py` 固定为 UTF-8，并加了回归测试。
+历史运行还暴露过两个失败模式：模型写超大脚本时，单次 completion 的 2048 token
+上限会把 tool call 参数截断成 `{"_raw": ...}`（已用 `agent.max_tokens=8192` 缓解）；
+MCP stdio 在 Windows 默认代码页下遇到 `−`（U+2212）会报 `UnicodeEncodeError`
+（已在 `McpToolAdapter` / `mcp_servers/common.py` 固定为 UTF-8，并加了回归测试）。
 
 ## 路径、状态与复现
 
@@ -147,6 +159,7 @@ episode 的 `host` 配置；在 AutoDL 上跑时设成 `cloud_vm`，资源字段
 - 评测在 workspace 的临时副本上执行：`pytest`/`python` 检查器以副本为 cwd，原 workspace 不参与执行；跑完删除副本，并校验原 workspace 指纹未变（`eval.json` 的 `sandboxed` / `workspace_unchanged`）。
 - `permissions` 可收窄工具操作（例如 `{"fs": {"ops": ["list", "read"]}}`），`side_effect=read` 的工具永远不能写；`require_approval` 的操作需要构造 `ToolRuntime(..., approver=...)`，默认拒绝。
 - `run_meta` 记 `seed`/`seed_sent`/`seed_effective`、`task_hash`、`episode_hash`、`model`、`model_version`、`request_ids`、`tool_versions`、`pricing`、`llm_calls`、`workspace_start/end`、`network_rtt_ms`/`network_rtt_stats`、`git_commit`/`git_commit_source`。`seed` 只作为采样提示发给 provider，`seed_effective=false` 表示不承诺可复现；`model_version` 取响应的 `system_fingerprint` 或 `model`，provider 没给时为 `null`，不猜。
+  费用完整性另记 `budget_enforced`、`planner_pricing`、`cost_usd_complete`、`plan_cost_usd`、`exec_cost_usd`；`cost_usd` 只在 `cost_usd_complete=true` 时给出，否则为 `null`。
 - 资源采样是进程级：`cpu_pct` 是“进程 CPU 时间增量 / wall time”（单核百分比，可能 >100）；`rss_mb` 是进程 RSS；`gpu_mem_mb` 优先取进程显存，NVML 不可用时为 `null`，`resource_scope.gpu_mem` 写 `process/device/unavailable`。
 
 ## 产物
@@ -171,9 +184,11 @@ runs/fs-001-scripted-01/
 
 `llm_call` 每个真实 provider 请求一条（plan、每批 `tool_calls`、submit），带 `request_id`、
 `model`、`model_version`、`usage`、`latency_ms`；`cost_usd` 是本次调用的增量，
-`cost_usd_cumulative` 是累计。因此 `Σllm_call.usage.total_tokens == run_meta.tokens`、
-`round(Σllm_call.cost_usd, 6) == run_meta.cost_usd`，`run_meta.llm_calls` 等于请求数。
-预算拦截前的那次请求也会留节点，token/成本不会漏账。
+`cost_usd_cumulative` 是累计。因此 `Σllm_call.usage.total_tokens == run_meta.tokens`
+（含 planner 请求），`run_meta.llm_calls` 等于请求数；费用完整时
+`round(Σllm_call.cost_usd, 6) == run_meta.cost_usd`，planner 定价缺失时对应
+`cost_usd` 为 `null` 且 `cost_usd_complete=false`。预算拦截前的那次请求也会留节点，
+token 不会漏账。
 
 ## 查看计划 DAG
 
@@ -193,7 +208,7 @@ code/
   runner/           # 编排器 / agent / tools / observe / eval
   tasks/            # 任务合同 + 初始 workspace（L0 三族 38 题 + 复杂任务试点）
   episodes/         # 运行配置（scripted / deepseek）+ 脚本化动作
-  tests/            # 冒烟、mocked OpenAI、工具、策略、服务生命周期、远端、阶段/人工门（132 条）
+  tests/            # 冒烟、mocked OpenAI、工具、策略、服务生命周期、远端、阶段/人工门（143 条）
   scripts/          # 按任务族验收、审计、DAG 查看
   .vscode/          # 解释器与编码设置
   requirements.txt

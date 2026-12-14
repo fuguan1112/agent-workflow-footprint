@@ -101,6 +101,18 @@ class Evaluator:
             ok = got == want
             return {"name": name, "passed": ok, "detail": "match" if ok else f"got={got!r}"}
 
+        if kind == "file_sha256":
+            if not target.is_file():
+                return {"name": name, "passed": False, "detail": "missing"}
+            got = hashlib.sha256(target.read_bytes()).hexdigest()
+            want = str(check.get("sha256") or "").lower()
+            ok = got == want
+            return {
+                "name": name,
+                "passed": ok,
+                "detail": "match" if ok else f"got_sha256={got}",
+            }
+
         if kind == "json_equals":
             got = json.loads(target.read_text(encoding="utf-8"))
             ok = got == check.get("expected")

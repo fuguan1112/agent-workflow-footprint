@@ -71,12 +71,12 @@
 ## 必须使用的工具与阶段
 - 用 `python.local` 运行你的分析脚本（在 workspace 内创建 .py 文件），不要手算后直接写结果。
 - 用 `stage.mark` 标记四个阶段，顺序为：
-  1. `stage.mark(stage="data_check", event="start")` ... `event="end"`
-  2. `stage.mark(stage="analysis", event="start")` ... `event="end"`
-  3. `stage.mark(stage="figure", event="start")` ... `event="end"`
-  4. `stage.mark(stage="report", event="start")` ... `event="end"`
-- 在提交前调用：`gate.request(gate_id="pi_review", timeout_s=600)`。该调用会等待操作员在 `gates/pi_review.json` 写入决定。只有 `decision="approve"` 才继续；若 reject，按 note 修改后再次请求。
-- 最后用 `submit` 提交，answer 里写一句完成了什么。
+  1. `stage.mark(op="start", stage="data_check")` ... `stage.mark(op="end", stage="data_check")`
+  2. `stage.mark(op="start", stage="analysis")` ... `stage.mark(op="end", stage="analysis")`
+  3. `stage.mark(op="start", stage="figure")` ... `stage.mark(op="end", stage="figure")`
+  4. `stage.mark(op="start", stage="report")` ... `stage.mark(op="end", stage="report")`
+- 在提交前调用：`gate.request(op="request", gate_id="pi_review", timeout_s=600)`。该调用会等待操作员在 `gates/pi_review.json` 写入决定。只有 `decision="approve"` 才继续；若 reject，按 note 修改后再次请求。
+- 完成后直接给出最终回答，answer 里写一句完成了什么。runner 会把最终回答记录为 submit，不需要单独的 `submit` 工具。
 
 ## 成功标准
 - `results.json` 结构与数值精确匹配（四舍五入到指定小数位）。

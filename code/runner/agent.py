@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import http.client
 import os
 import re
 import time
@@ -227,7 +228,12 @@ class OpenAIAgent:
                 if exc.code not in self.RETRYABLE_STATUS or attempt == 2:
                     raise
                 time.sleep(0.5 * (2 ** attempt))
-            except (urllib.error.URLError, TimeoutError, ConnectionError):
+            except (
+                urllib.error.URLError,
+                TimeoutError,
+                ConnectionError,
+                http.client.HTTPException,
+            ):
                 if attempt == 2:
                     raise
                 time.sleep(0.5 * (2 ** attempt))

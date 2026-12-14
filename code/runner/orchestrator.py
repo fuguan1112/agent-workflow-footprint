@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import http.client
 import json
 import os
 import shutil
@@ -141,6 +142,18 @@ def _int_limit(limits: dict[str, Any], key: str, default: int) -> int:
     return int(value) or default
 
 
+def _error_class(exc: BaseException) -> str:
+    """Map provider stream breaks (IncompleteRead etc.) to one stable class."""
+    current: BaseException | None = exc
+    seen: set[int] = set()
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if isinstance(current, http.client.HTTPException):
+            return "stream"
+        current = current.__cause__ or current.__context__
+    return type(exc).__name__
+
+
 def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", force: bool = False) -> dict[str, Any]:
     episode = load_config(_abs(episode_path))
     task = load_json(_abs(episode["task"]))
@@ -209,7 +222,6 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
     input_price = float(pricing.get("input_per_1m", 0) or 0)
     output_price = float(pricing.get("output_per_1m", 0) or 0)
     pricing_known = bool(pricing) and (input_price > 0 or output_price > 0)
-    budget_enforced = not (max_usd > 0 and not pricing_known)
 
     tool_options: dict[str, dict[str, Any]] = {}
     for source in (task.get("tool_options"), episode.get("tool_options")):
@@ -232,6 +244,21 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
         **(episode_planner if isinstance(episode_planner, dict) else {}),
     }
     planner_enabled = bool(planner_cfg.get("enabled", False))
+    planner_pricing: dict[str, Any] = {}
+    if planner_enabled:
+        configured_planner_pricing = planner_cfg.get("pricing")
+        if isinstance(configured_planner_pricing, dict) and configured_planner_pricing:
+            planner_pricing = configured_planner_pricing
+        elif str(planner_cfg.get("model") or "") == str(model or ""):
+            planner_pricing = pricing
+    planner_input_price = float(planner_pricing.get("input_per_1m", 0) or 0)
+    planner_output_price = float(planner_pricing.get("output_per_1m", 0) or 0)
+    planner_pricing_known = (
+        not planner_enabled
+        or (bool(planner_pricing) and (planner_input_price > 0 or planner_output_price > 0))
+    )
+    cost_complete = pricing_known and planner_pricing_known
+    budget_enforced = not (max_usd > 0 and not cost_complete)
     planner_result = None
     external_plan: dict[str, Any] | None = None
     plan_source = "agent"
@@ -247,6 +274,7 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
     llm_calls = 0
     request_ids: list[str] = []
     status = "running"
+    budget_reason: str | None = None
     last_node: str | None = None
     error: dict[str, Any] | None = None
     tools: ToolRuntime | None = None
@@ -258,7 +286,7 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
         action: Any,
         step_no: int,
         parent_id: str | None,
-        delta_cost: float,
+        delta_cost: float | None,
         phase: str = "exec",
     ) -> bool:
         """Write one llm_call per real provider request (plan/tool batch/submit).
@@ -269,6 +297,7 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
         nonlocal llm_calls, cost_usd, resolved_model_version
         if not getattr(action, "model", None):
             return False
+        priced = delta_cost is not None
         llm_calls += 1
         request_id = getattr(action, "request_id", None)
         if request_id:
@@ -278,8 +307,8 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
         version = fingerprint or response_model
         if phase == "exec" and resolved_model_version is None and version:
             resolved_model_version = version
-        if pricing_known:
-            cost_usd += round(delta_cost, 9)
+        if priced:
+            cost_usd += round(float(delta_cost), 9)
         trace.write({
             "type": "llm_call",
             "step_id": step_no,
@@ -295,8 +324,8 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
             "usage": action.usage,
             "flops_est": None,
             "flops_method": None,
-            "cost_usd": round(delta_cost, 9) if pricing_known else None,
-            "cost_usd_cumulative": round(cost_usd, 9) if pricing_known else None,
+            "cost_usd": round(float(delta_cost), 9) if priced else None,
+            "cost_usd_cumulative": round(cost_usd, 9) if priced else None,
             "exec_mode": "provider_api",
             "measurement_location": measurement_location,
             "env_hash": ehash,
@@ -335,10 +364,11 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
             "warnings": preflight.get("warnings", []),
             "status": "warning" if preflight.get("port_release_failed") else "ok",
         })
-    if max_usd > 0 and not pricing_known:
+    if max_usd > 0 and not cost_complete:
+        reason = "no_pricing" if not pricing_known else "planner_pricing_missing"
         trace.write({
             "type": "budget_unenforced", "step_id": 0, "node_id": "budget",
-            "payload": {"max_usd": max_usd, "reason": "no_pricing"},
+            "payload": {"max_usd": max_usd, "reason": reason},
             "status": "ok",
         })
 
@@ -365,7 +395,7 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
                 episode_id=episode_id,
                 prompt=task["prompt"],
                 budget=effective_limits,
-                pricing=pricing,
+                pricing=planner_pricing if planner_pricing_known and planner_pricing else None,
             )
             planner_result = planner.plan()
             external_plan = planner_result.plan
@@ -375,6 +405,15 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
                 json.dumps(plan, ensure_ascii=False, indent=2), encoding="utf-8",
             )
             plan_written = True
+            plan_usage = planner_result.usage or {}
+            plan_prompt = int(plan_usage.get("prompt_tokens", 0) or 0)
+            plan_completion = int(plan_usage.get("completion_tokens", 0) or 0)
+            prompt_tokens += plan_prompt
+            completion_tokens += plan_completion
+            if planner_result.usage:
+                tokens += int(
+                    plan_usage.get("total_tokens", 0) or (plan_prompt + plan_completion)
+                )
             trace.write({
                 "type": "plan",
                 "step_id": 0,
@@ -388,7 +427,7 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
                 "edges": plan.get("edges", []),
                 "usage": planner_result.usage,
                 "latency_ms": planner_result.latency_ms,
-                "cost_usd": planner_result.cost_usd,
+                "cost_usd": planner_result.cost_usd if planner_pricing_known else None,
                 "parse_retries": planner_result.parse_retries,
                 "status": "ok",
             })
@@ -404,17 +443,33 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
                 ),
                 0,
                 None,
-                planner_result.cost_usd or 0.0,
+                planner_result.cost_usd if planner_pricing_known else None,
                 phase="plan",
             )
             last_node = "plan-1"
+            if max_tokens and tokens > max_tokens:
+                trace.write({
+                    "type": "budget_exhausted", "step_id": 0,
+                    "node_id": "b0", "payload": {"reason": "token_limit", "tokens": tokens, "max_tokens": max_tokens},
+                    "status": "budget_exhausted",
+                })
+                status = "budget_exhausted"
+                budget_reason = "token_limit"
+            elif max_usd > 0 and cost_complete and cost_usd >= max_usd:
+                trace.write({
+                    "type": "budget_exhausted", "step_id": 0,
+                    "node_id": "b0", "payload": {"reason": "usd_limit", "cost_usd": round(cost_usd, 6), "max_usd": max_usd},
+                    "status": "budget_exhausted",
+                })
+                status = "budget_exhausted"
+                budget_reason = "usd_limit"
 
         agent = make_agent(
             episode["agent"], tools.list_tools(), ROOT,
             plan_track=plan_track, seed=seed, external_plan=external_plan,
         )
         open_stages: dict[str, list[tuple[float, int]]] = {}
-        while step < max_steps:
+        while step < max_steps and status == "running":
             step += 1
             t0 = time.perf_counter()
             action = agent.act(obs)
@@ -431,7 +486,7 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
 
             # Every real API request is traced, including calls that trip a
             # budget limit below; llm_call is the only place token/cost lives.
-            emit_llm_call(action, step, last_node, call_cost)
+            emit_llm_call(action, step, last_node, call_cost if pricing_known else None)
 
             if max_tokens and tokens > max_tokens:
                 trace.write({
@@ -440,15 +495,17 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
                     "status": "budget_exhausted",
                 })
                 status = "budget_exhausted"
+                budget_reason = "token_limit"
                 break
 
-            if max_usd > 0 and pricing_known and cost_usd >= max_usd:
+            if max_usd > 0 and cost_complete and cost_usd >= max_usd:
                 trace.write({
                     "type": "budget_exhausted", "step_id": step,
                     "node_id": f"b{step}", "payload": {"reason": "usd_limit", "cost_usd": round(cost_usd, 6), "max_usd": max_usd},
                     "status": "budget_exhausted",
                 })
                 status = "budget_exhausted"
+                budget_reason = "usd_limit"
                 break
 
             if action.kind == "plan":
@@ -499,6 +556,7 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
                         "status": "budget_exhausted",
                     })
                     status = "budget_exhausted"
+                    budget_reason = "tool_call_limit"
                     break
 
                 action_args = action.args if isinstance(action.args, dict) else {}
@@ -644,7 +702,7 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
 
             raise RuntimeError(f"unknown action kind: {action.kind!r}")
     except Exception as exc:  # noqa: BLE001 - a failed episode is still evidence
-        error = {"error_class": type(exc).__name__, "error_message": str(exc)}
+        error = {"error_class": _error_class(exc), "error_message": str(exc)}
         status = "error"
         trace.write({
             "type": "error", "step_id": step, "node_id": f"b{step}",
@@ -660,8 +718,20 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
                 "status": "budget_exhausted",
             })
             status = "budget_exhausted"
+            budget_reason = "step_limit"
         else:
             status = "no_submit"
+
+    if status == "budget_exhausted" and error is None:
+        error = {
+            "error_class": "budget",
+            "error_message": f"budget exhausted: {budget_reason or 'limit'}",
+        }
+        trace.write({
+            "type": "error", "step_id": step, "node_id": f"b{step}",
+            "error_class": error["error_class"], "message": error["error_message"],
+            "status": "error",
+        })
 
     if error is not None:
         evaluation: dict[str, Any] = {
@@ -678,7 +748,7 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
                 trace_path=trace.path, base_url_resolver=tools.base_url if tools is not None else None,
             ).run()
         except Exception as exc:  # noqa: BLE001 - keep the trace even if the checker breaks
-            error = {"error_class": type(exc).__name__, "error_message": str(exc)}
+            error = {"error_class": _error_class(exc), "error_message": str(exc)}
             status = "error"
             evaluation = {
                 "status": "error",
@@ -697,7 +767,12 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
                     trace_events.append(json.loads(line))
                 except json.JSONDecodeError:
                     continue
-    plan_cost = planner_result.cost_usd if planner_result is not None else 0.0
+    if planner_result is None:
+        plan_cost: float | None = 0.0
+    elif planner_pricing_known:
+        plan_cost = planner_result.cost_usd
+    else:
+        plan_cost = None
     exec_cost = (
         round(max(cost_usd - float(plan_cost or 0.0), 0.0), 9)
         if pricing_known else None
@@ -731,9 +806,10 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
         "network_rtt_stats": rtt_stats,
         "stage_summary": stage_stats,
         "cost": {
-            "plan_usd": round(float(plan_cost), 9) if pricing_known else None,
+            "plan_usd": round(float(plan_cost), 9) if plan_cost is not None else None,
             "exec_usd": exec_cost,
-            "total_usd": round(cost_usd, 9) if pricing_known else None,
+            "total_usd": round(cost_usd, 9) if cost_complete else None,
+            "complete": cost_complete,
         },
     })
     (run_dir / "eval.json").write_text(
@@ -792,8 +868,12 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
         "tokens": tokens,
         "prompt_tokens": prompt_tokens,
         "completion_tokens": completion_tokens,
-        "cost_usd": round(cost_usd, 6) if pricing_known else None,
+        "cost_usd": round(cost_usd, 6) if cost_complete else None,
         "pricing": pricing if pricing_known else None,
+        "planner_pricing": (
+            planner_pricing if planner_enabled and planner_pricing_known else None
+        ),
+        "cost_usd_complete": cost_complete,
         "budget_enforced": budget_enforced,
         "plan_present": plan_present,
         "workspace_start": start_snapshot,
@@ -813,11 +893,8 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
         ),
         "planner": planner_cfg if planner_enabled else None,
         "plan_source": plan_source,
-        "plan_cost_usd": round(float(plan_cost or 0.0), 9) if pricing_known else None,
-        "exec_cost_usd": (
-            round(max(cost_usd - float(plan_cost or 0.0), 0.0), 9)
-            if pricing_known else None
-        ),
+        "plan_cost_usd": round(float(plan_cost), 9) if plan_cost is not None else None,
+        "exec_cost_usd": exec_cost,
         "resource_measurement": {
             "cpu": "process-tree cpu_time delta / wall time, percent of one core",
             "rss": "process-tree RSS peak",
@@ -849,7 +926,7 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
         "error_class": error["error_class"] if error else None,
         "llm_calls": llm_calls,
         "tokens": tokens,
-        "cost_usd": round(cost_usd, 6) if pricing_known else None,
+        "cost_usd": round(cost_usd, 6) if cost_complete else None,
     })
 
     return {
@@ -860,6 +937,6 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
         "tool_calls": tool_calls,
         "llm_calls": llm_calls,
         "tokens": tokens,
-        "cost_usd": round(cost_usd, 6) if pricing_known else None,
+        "cost_usd": round(cost_usd, 6) if cost_complete else None,
         "error": error,
     }

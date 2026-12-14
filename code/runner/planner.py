@@ -8,6 +8,7 @@ compared with execution without leaking the expected result.
 from __future__ import annotations
 
 import hashlib
+import http.client
 import json
 import os
 import time
@@ -252,7 +253,12 @@ class Planner:
                 if exc.code not in self.RETRYABLE_STATUS or attempt == 2:
                     raise PlannerError(f"planner HTTP {exc.code}: {exc.reason}") from exc
                 time.sleep(0.5 * (2 ** attempt))
-            except (urllib.error.URLError, TimeoutError, ConnectionError) as exc:
+            except (
+                urllib.error.URLError,
+                TimeoutError,
+                ConnectionError,
+                http.client.HTTPException,
+            ) as exc:
                 if attempt == 2:
                     raise PlannerError(f"planner request failed: {exc}") from exc
                 time.sleep(0.5 * (2 ** attempt))
