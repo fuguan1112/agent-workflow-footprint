@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from .agent import make_agent
+from .agent import make_agent, tool_schemas
 from .alignment import classify_outcome, compute_alignment, failure_summary, footprint_summary
 from .config import ROOT, load_config, load_json
 from .contracts import validate_episode, validate_task
@@ -23,6 +23,7 @@ from .planner import Planner
 from .provenance import git_commit_info
 from .service_registry import ServiceRegistry, preflight_services
 from .tools import ToolRuntime, build_registry, extract_initial_archive, snapshot_dir
+from .tool_pool import MOCK_MANIFESTS, PROFILES, resolve_profile
 
 # Fallback only: task.budget and episode.limits should set an explicit budget.
 # These defaults match the common B1 task size instead of silently truncating a
@@ -162,16 +163,40 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
 
     episode_id = _validate_episode_id(episode["episode_id"])
 
-    # task.json is the tool allowlist source; episode.tools only checks consistency.
-    requested = task.get("tools")
+    # task.json is the tool allowlist source; episode.tools only checks
+    # consistency. A tool profile deterministically widens the declaration.
+    corpus_tools = task.get("tools")
     episode_tools = episode.get("tools")
-    if requested is None:
-        requested = episode_tools
-    if requested is None:
-        requested = []
-    if episode_tools is not None and task.get("tools") is not None and set(episode_tools) != set(task.get("tools")):
-        raise ValueError("task.tools and episode.tools differ")
-    requested = list(dict.fromkeys(str(x) for x in requested))
+    if corpus_tools is None:
+        corpus_tools = episode_tools
+    if corpus_tools is None:
+        corpus_tools = []
+    tool_profile = str(
+        episode.get("tool_profile") or task.get("tool_profile") or "oracle"
+    )
+    if tool_profile not in PROFILES:
+        raise ValueError(f"unknown tool profile: {tool_profile!r}")
+    core_tools = list(dict.fromkeys(str(x) for x in corpus_tools))
+    requested = resolve_profile(core_tools, tool_profile)
+    if task.get("tools") is not None and episode_tools is not None:
+        episode_requested = resolve_profile(
+            [str(x) for x in episode_tools], tool_profile
+        )
+        if set(episode_requested) != set(requested):
+            raise ValueError("task.tools and episode.tools differ")
+    requested = list(dict.fromkeys(requested))
+    core_set = set(core_tools)
+    distractor_tools = [name for name in requested if name not in core_set]
+    profile_target = None if tool_profile == "oracle" else int(tool_profile[4:])
+    tool_profile_spec = {
+        "profile": tool_profile,
+        "target_count": profile_target,
+        "core_count": len(core_tools),
+        "distractor_count": len(distractor_tools),
+        "catalog_size": len(MOCK_MANIFESTS),
+        "ordering": "core_then_sorted_distractor_catalog",
+        "distractors": distractor_tools,
+    }
 
     runs_root = _abs(runs_dir).resolve()
     run_dir = (runs_root / episode_id).resolve()
@@ -235,6 +260,15 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
         workspace, initial_source, requested, tool_options, service_registry=services,
     )
     tool_versions = registry.tool_versions()
+    manifests = registry.manifests()
+    schema_list = tool_schemas([dict(manifests[name]) for name in requested])
+    tool_schema_json = json.dumps(schema_list, ensure_ascii=False, sort_keys=True)
+    tool_schema_sha256 = hashlib.sha256(tool_schema_json.encode("utf-8")).hexdigest()
+    schema_chars = len(tool_schema_json)
+    schema_tokens_est = int(round(schema_chars / 4))
+    (run_dir / "tool_schema.json").write_text(
+        tool_schema_json, encoding="utf-8", newline="\n",
+    )
 
     sampling = episode.get("sampling") or {}
     task_planner = task.get("planner") or {}
@@ -345,8 +379,18 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
         "host_id": host_id,
         "host_role": host_role,
         "measurement_location": measurement_location,
+        "tool_profile": tool_profile,
+        "tool_profile_spec": tool_profile_spec,
+        "tools_core": core_tools,
+        "tools_distractors": distractor_tools,
         "tools": requested,
+        "tools_count": len(requested),
         "tool_versions": tool_versions,
+        "tool_schema_json": tool_schema_json,
+        "tool_schema_sha256": tool_schema_sha256,
+        "schema_chars": schema_chars,
+        "schema_tokens_est": schema_tokens_est,
+        "schema_tokens_method": "chars_div_4_estimated",
         "env_hash": ehash,
         "plan_track": plan_track,
         "limits": effective_limits,
@@ -860,6 +904,15 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
         "tool_versions": tool_versions,
         "agent": episode["agent"],
         "tools": requested,
+        "tool_profile": tool_profile,
+        "tool_profile_spec": tool_profile_spec,
+        "tools_core": core_tools,
+        "tools_distractors": distractor_tools,
+        "tools_count": len(requested),
+        "tool_schema_sha256": tool_schema_sha256,
+        "schema_chars": schema_chars,
+        "schema_tokens_est": schema_tokens_est,
+        "schema_tokens_method": "chars_div_4_estimated",
         "limits": effective_limits,
         "limits_sources": limits_sources,
         "steps": step,

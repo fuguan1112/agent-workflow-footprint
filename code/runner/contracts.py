@@ -11,6 +11,8 @@ import re
 from pathlib import Path
 from typing import Any
 
+from .tool_pool import PROFILES
+
 SUCCESS_CHECK_TYPES = {
     "file_equals",
     "file_sha256",
@@ -166,6 +168,13 @@ def validate_task(task: Any, *, source: str | Path | None = None) -> dict[str, A
     plan_track = task.get("plan_track", False)
     _need(isinstance(plan_track, bool), f"{where}.plan_track must be a boolean")
 
+    tool_profile = task.get("tool_profile")
+    if tool_profile is not None:
+        _need(
+            tool_profile in PROFILES,
+            f"{where}.tool_profile must be one of oracle/pool20/pool40",
+        )
+
     _check_success_check(task.get("success_check"), where)
     _check_budget(task.get("budget"), where)
 
@@ -238,6 +247,13 @@ def validate_episode(episode: Any, *, source: str | Path | None = None) -> dict[
         all(_non_empty_str(name) for name in tools),
         f"{where}.tools entries must be non-empty strings",
     )
+
+    tool_profile = episode.get("tool_profile")
+    if tool_profile is not None:
+        _need(
+            tool_profile in PROFILES,
+            f"{where}.tool_profile must be one of oracle/pool20/pool40",
+        )
 
     limits = episode.get("limits")
     _need(isinstance(limits, dict), f"{where}.limits must be an object")

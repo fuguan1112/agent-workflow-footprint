@@ -29,6 +29,7 @@ from typing import Any, Callable, Iterable
 from .episode import Observation
 from .observe import FootprintSampler, ResourceSampler
 from .service_registry import ServiceRegistry, terminate_process_tree, wait_port_released
+from .tool_pool import MOCK_MANIFESTS
 
 def _utc_now() -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
@@ -536,6 +537,41 @@ class ToolAdapter:
 
     def health(self) -> dict[str, Any]:
         return {"ok": True, "name": self.name}
+
+
+class MockAdapter(ToolAdapter):
+    """Deterministic stand-in for one distractor tool.
+
+    Distractor tools widen the declared tool list. They must never look like a
+    real execution: every observation carries mock=true and authoritative=false
+    and the payload is a fixed-shape JSON echo.
+    """
+
+    def __init__(self, manifest: dict[str, Any]) -> None:
+        super().__init__(manifest)
+        self.remote_tool = False
+        self.last_meta: dict[str, Any] = {}
+
+    def call(self, args: dict[str, Any]) -> str:
+        started = time.perf_counter_ns()
+        payload = {
+            "mock": True,
+            "tool": self.name,
+            "ok": True,
+            "note": "mock distractor; no external system was contacted",
+            "args_echo": {k: v for k, v in args.items() if k != "idempotency_key"},
+        }
+        text = json.dumps(payload, ensure_ascii=False, sort_keys=True)
+        self.last_meta = {
+            "mock": True,
+            "authoritative": False,
+            "exec_mode": "mock_local",
+            "network_path": "mock",
+            "tool_source": "mock_local",
+            "server_processing_ms": round((time.perf_counter_ns() - started) / 1e6, 3),
+            "retryable": False,
+        }
+        return text
 
 
 class FsAdapter(ToolAdapter):
@@ -2312,6 +2348,8 @@ def build_registry(
             ))
         elif name == "approval.local":
             registry.add(ApprovalAdapter(workspace, initial_source))
+        elif name in MOCK_MANIFESTS:
+            registry.add(MockAdapter(MOCK_MANIFESTS[name]))
         else:
             raise ValueError(f"no adapter registered for tool: {name}")
     return registry
@@ -2416,6 +2454,7 @@ class ToolRuntime:
         adapter = self.registry._adapters.get(name)
         remote_tool = bool(getattr(adapter, "remote_tool", False))
         remote_base_url = str(getattr(adapter, "remote_base_url", "") or "")
+        mock_tool = bool(manifest.get("mock"))
         if remote_base_url:
             network_path = str(
                 getattr(adapter, "remote_network_path_label", "remote_http") or "remote_http"
@@ -2423,6 +2462,8 @@ class ToolRuntime:
             exec_mode = "remote_http"
         elif remote_tool:
             network_path = "local_loopback_twin"
+        elif mock_tool or exec_mode == "mock_local":
+            network_path = "mock"
         elif exec_mode in {"local_deterministic", "mcp_stdio", "local_http"}:
             network_path = "local"
         else:
@@ -2431,11 +2472,13 @@ class ToolRuntime:
             "op": args.get("op"),
             "path": args.get("path"),
             "db": args.get("db"),
-            "authoritative": bool(self.authoritative and not remote_tool),
+            "authoritative": bool(self.authoritative and not remote_tool and not mock_tool),
             "exec_mode": exec_mode,
             "network_path": network_path,
             "remote_tool": remote_tool,
             "remote_base_url": remote_base_url,
+            "mock": mock_tool,
+            "tool_source": str(manifest.get("source") or ""),
         }
 
     def call(self, name: str, args: dict[str, Any] | None) -> Observation:
@@ -2458,6 +2501,7 @@ class ToolRuntime:
             )
 
         op = str(args.get("op", ""))
+        is_mock_tool = bool(self._manifests[name].get("mock"))
         if name == "fs" and op == "write" and "content" not in args:
             return Observation(
                 kind="tool_result", tool=name, status="error",
@@ -2478,7 +2522,7 @@ class ToolRuntime:
                     failure_origin="policy",
                     meta=self._policy_meta(name, args),
                 )
-        if op not in self._allowed_ops(name):
+        if not is_mock_tool and op not in self._allowed_ops(name):
             return Observation(
                 kind="tool_result", tool=name, status="error",
                 error=f"op not permitted for {name}: {op!r}",
@@ -2494,7 +2538,7 @@ class ToolRuntime:
                     failure_origin="policy",
                     meta=self._policy_meta(name, args),
                 )
-        if self._requires_approval(name, op):
+        if not is_mock_tool and self._requires_approval(name, op):
             approved = bool(self.approver and self.approver(name, op, args))
             if not approved:
                 return Observation(
@@ -2504,8 +2548,11 @@ class ToolRuntime:
                     meta=self._policy_meta(name, args),
                 )
 
+        t_serialize = time.perf_counter_ns()
         idem_src = json.dumps([name, args], ensure_ascii=False, sort_keys=True)
         idempotency_key = hashlib.sha256(idem_src.encode("utf-8")).hexdigest()[:16]
+        args_json = json.dumps(args, ensure_ascii=False)
+        serialization_ms = round((time.perf_counter_ns() - t_serialize) / 1e6, 3)
         call_args = dict(args)
         call_args["idempotency_key"] = idempotency_key
         adapter = self.registry.get(name)
@@ -2549,7 +2596,7 @@ class ToolRuntime:
             status=status,
             error=error,
             latency_ms=round(latency_ms, 3),
-            bytes_in=len(json.dumps(args, ensure_ascii=False).encode("utf-8")),
+            bytes_in=len(args_json.encode("utf-8")),
             bytes_out=len(content.encode("utf-8")),
             cpu_pct=footprint.get("cpu_pct"),
             rss_mb=footprint.get("rss_peak_mb"),
@@ -2586,6 +2633,10 @@ class ToolRuntime:
                 "gate_decision": adapter_meta.get("gate_decision"),
                 "gate_wait_ms": adapter_meta.get("gate_wait_ms"),
                 "gate_source": adapter_meta.get("gate_source"),
+                "mock": bool(self._manifests[name].get("mock")),
+                "tool_source": str(self._manifests[name].get("source") or ""),
+                "serialization_ms": serialization_ms,
+                "execution_wall_time_ms": round(latency_ms, 3),
             },
         )
 

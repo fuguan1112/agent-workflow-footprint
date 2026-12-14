@@ -24,6 +24,43 @@ def safe_tool_name(name: str) -> str:
     return (cleaned or "tool")[:64]
 
 
+def tool_schema_name_map(tools: list[dict[str, Any]]) -> dict[str, str]:
+    """Return provider-safe function name -> internal tool name."""
+    mapping: dict[str, str] = {}
+    used: set[str] = set()
+    for tool in tools:
+        original = str(tool["name"])
+        candidate = safe_tool_name(original)
+        suffix = 2
+        while candidate in used:
+            candidate = f"{safe_tool_name(original)[:60]}_{suffix}"
+            suffix += 1
+        used.add(candidate)
+        mapping[candidate] = original
+    return mapping
+
+
+def tool_schemas(
+    tools: list[dict[str, Any]],
+    name_map: dict[str, str] | None = None,
+) -> list[dict[str, Any]]:
+    """Build the exact OpenAI function-tool declarations sent to the provider."""
+    mapping = name_map or tool_schema_name_map(tools)
+    alias_by_original = {name: alias for alias, name in mapping.items()}
+    schemas = []
+    for tool in tools:
+        original = str(tool["name"])
+        schemas.append({
+            "type": "function",
+            "function": {
+                "name": alias_by_original.get(original, safe_tool_name(original)),
+                "description": tool["description"],
+                "parameters": tool["input_schema"],
+            },
+        })
+    return schemas
+
+
 class ScriptedAgent:
     """Reads a fixed action list; useful for contract/smoke tests."""
 
@@ -99,17 +136,7 @@ class OpenAIAgent:
         self.external_plan = external_plan
         self.plan_done = not plan_track or external_plan is not None
         self.seed = seed
-        self.tool_name_map: dict[str, str] = {}
-        used: set[str] = set()
-        for tool in tools:
-            original = str(tool["name"])
-            candidate = safe_tool_name(original)
-            suffix = 2
-            while candidate in used:
-                candidate = f"{safe_tool_name(original)[:60]}_{suffix}"
-                suffix += 1
-            used.add(candidate)
-            self.tool_name_map[candidate] = original
+        self.tool_name_map: dict[str, str] = tool_schema_name_map(tools)
         self.seed_sent = False
         self.last_response_meta: dict[str, Any] = {}
         self.model = cfg.get("model", os.environ.get("DEEPSEEK_MODEL", "deepseek-chat"))
@@ -124,22 +151,7 @@ class OpenAIAgent:
         self.last_usage: dict[str, Any] = {}
 
     def _schemas(self) -> list[dict[str, Any]]:
-        schemas = []
-        for tool in self.tools:
-            original = str(tool["name"])
-            safe = next(
-                (alias for alias, name in self.tool_name_map.items() if name == original),
-                safe_tool_name(original),
-            )
-            schemas.append({
-                "type": "function",
-                "function": {
-                    "name": safe,
-                    "description": tool["description"],
-                    "parameters": tool["input_schema"],
-                },
-            })
-        return schemas
+        return tool_schemas(self.tools, self.tool_name_map)
 
     def _system(self) -> str:
         text = (
