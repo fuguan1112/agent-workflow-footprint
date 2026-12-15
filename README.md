@@ -5,7 +5,7 @@
 **Record not only what an LLM agent answered, but how it planned, what it executed, and what each node cost in time and space.**
 
 [![Python](https://img.shields.io/badge/python-3.12-blue.svg)](https://www.python.org/)
-[![Tests](https://img.shields.io/badge/tests-182%20passed-brightgreen.svg)](#quick-start)
+[![Tests](https://img.shields.io/badge/tests-192%20passed-brightgreen.svg)](#quick-start)
 [![Tasks](https://img.shields.io/badge/tasks-38-9cf.svg)](#task-families)
 [![Milestone](https://img.shields.io/badge/milestone-B1%20accepted-informational.svg)](#results)
 
@@ -46,16 +46,18 @@ measurement and remote-tool calls work:
 
 - 38 formal tasks: 31 code repair, 4 customer tickets, 3 data reconciliation;
   plus one `fs-001` smoke task.
-- 73 episode configs (48 base + 25 L1: 12 scripted + 4 deepseek Penguins + 9 human-gate policies) and
+- 89 episode configs (48 base + 41 L1: 12 scripted + 4 deepseek Penguins + 9 human-gate policies + 16 pilot runs of 8 tasks × {oracle, pool20}) and
   40 canonical `eval.json` files (one per formal task, plus two smoke runs).
 - Tool forms across files, SQLite, Git, pytest, MCP and an HTTP ticket service.
 - Already in place: plan track, execution trace, node-level footprint,
   plan/execution alignment, resettable worlds, separate local/cloud accounting,
   and remote RTT statistics.
 - The L1 complex-task pilot now has 8 tasks: 4 empirical-analysis tasks
-  (penguins/iris/wine/gapminder) and 4 SWE tasks, each with four stages and one
-  human gate; there are 25 L1 episode configs (12 scripted + 4 deepseek
-  Penguins + 9 human-gate policies). The four older-protocol Penguins LLM runs
+  (penguins/iris/wine/gapminder; four stages and one human gate) and 4 SWE
+  tasks (three stages); there are 41 L1 episode configs (12 scripted + 4 deepseek
+  Penguins + 9 human-gate policies + 16 pilot). The 16 pilot runs use 8 tasks ×
+  {oracle, pool20}, seed 0, `deepseek-flash` agent and `deepseek-chat` planner;
+  every run also exports `workflow.json` and `load.csv`. The four older-protocol Penguins LLM runs
   passed 33 checks (1.0); `scripted-01` was rerun and passed 37 checks. S1–S5.5
   cover the tool profile, request-level trace, 0/5/20/40 calibration, 12
   differential probes and four gate modes (auto / scripted_user / llm_user / human).
@@ -72,6 +74,9 @@ validates workflow shape, not hours-long load. L2 (full paper pipeline) follows
   steps, tools, arguments, dependencies, expected output and success criteria.
 - **Execution trace** — every LLM call and every tool call is recorded in
   `trace.jsonl`, including retries, HTTP attempts, approval decisions and errors.
+- **Workflow graph and load table** — every run exports `workflow.json`
+  (nodes, edges, critical path, gate wait, stages) and `load.csv` (per-node
+  tokens, latency, cache, bytes, sandbox resources) from `trace.jsonl`.
 - **Node-level footprints** — latency, bytes in/out, CPU%, RSS, GPU memory,
   execution mode and environment hash per tool call; unmeasurable values are
   `null`, never `0`.
@@ -137,7 +142,7 @@ Run one episode:
 .venv/Scripts/python.exe -m runner.cli run --episode episodes/customer-tickets-001-deepseek-02.yaml --force
 ```
 
-Run the test suite (182 tests):
+Run the test suite (192 tests):
 
 ```bash
 .venv/Scripts/python.exe -m unittest discover -s tests -v
@@ -152,7 +157,8 @@ Accept one whole task family once (fresh workspace per task, no retries):
 
 A direct `run` writes `code/runs/<episode>/`; `scripts/acceptance.py` writes
 `code/runs/<family>/<episode>/`. Each run directory contains `workspace/`,
-`plan.json`, `trace.jsonl`, `eval.json` and `run_meta.json`.
+`plan.json`, `trace.jsonl`, `eval.json` and `run_meta.json`, plus
+`workflow.json` and `load.csv`.
 
 ## Contracts
 
@@ -187,6 +193,20 @@ graph LR
   s3 --> s4
   s4 --> s5["s5 · fs<br/>read back and verify"]
 ```
+
+## Reading the executed workflow
+
+`workflow.json` is the execution graph exported from `trace.jsonl` (plan,
+executor LLM calls, tool calls, gate waits and submission); `load.csv` has one
+row per node.
+
+```bash
+.venv/Scripts/python.exe scripts/show_workflow.py runs/<episode>
+.venv/Scripts/python.exe scripts/show_workflow.py runs/<episode> --format mermaid
+```
+
+`scripts/export_workflow.py <run dir or parent dir>` rebuilds both files for
+existing runs.
 
 ## Results
 
@@ -246,6 +266,22 @@ a cloud VM through an SSH tunnel, with `deepseek-flash` executing and
 This is a single run with a single model, not a stability claim. Its value is
 that the end-to-end measurement chain — local runner, network, real cloud tool —
 works.
+
+### L1 pilot: 8 tasks × {oracle, pool20} (2026-12-15)
+
+All 16 pilot runs submitted; 15 reached `eval.status=pass` and one failed:
+`l1-gapminder-001-pilot-s0-pool20` (score 0.9444) passed every artifact check
+but closed only three stages, missing `stage_end data_check`
+(`stage_ends_total matched=3`). Oracle passed 8/8; pool20 passed 7/8.
+
+- Mean oracle → pool20: tokens 147,236 → 213,262 (total 1,177,886 → 1,706,097);
+  steps 23.1 → 25.3; tool calls 22.1 → 24.3; LLM calls 16.5 → 19.3; workflow
+  nodes 40.1 → 45.0.
+- With planner `deepseek-chat`, mean planning latency was about 3–4 s and
+  `plan_tokens` 1.4k–2.7k per run (vs historical v4-pro 140–305 s and
+  11k–22k tokens); all 16 plan relations were `diverged`.
+- All 16 runs produced `workflow.json` and `load.csv`; `load.csv` rows equal
+  workflow nodes. These are descriptive single-seed, single-model, n=8 numbers.
 
 ## Reproducibility rules
 

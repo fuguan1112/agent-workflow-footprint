@@ -5,7 +5,7 @@
 **不只记录智能体答了什么，还记录它怎么计划、实际执行了什么，以及每个节点在时间和空间上花了多少资源。**
 
 [![Python](https://img.shields.io/badge/python-3.12-blue.svg)](https://www.python.org/)
-[![测试](https://img.shields.io/badge/tests-182%20passed-brightgreen.svg)](#快速开始)
+[![测试](https://img.shields.io/badge/tests-192%20passed-brightgreen.svg)](#快速开始)
 [![任务](https://img.shields.io/badge/tasks-38-9cf.svg)](#任务族)
 [![里程碑](https://img.shields.io/badge/milestone-B1%20accepted-informational.svg)](#结果)
 
@@ -36,17 +36,17 @@
 当前阶段先搭**受控任务底座**，把采集链路、判分、足迹测量和远端工具调用跑通：
 
 - 38 道正式任务：代码修复 31、客服工单 4、数据核对 3；另有 1 道 `fs-001` 冒烟题。
-- 73 个 episode 配置（48 个基础配置 + 25 个 L1 配置：12 scripted + 4 deepseek Penguins + 9 条人工门策略）；40 份 canonical `eval.json`
+- 89 个 episode 配置（48 个基础配置 + 41 个 L1 配置：12 scripted + 4 deepseek Penguins + 9 条人工门策略 + 16 条 8 题×{oracle,pool20} pilot）；40 份 canonical `eval.json`
   （38 道正式任务各 1 份，加 2 份冒烟）。
 - 工具形态覆盖文件、SQLite、Git、pytest、MCP、HTTP 工单服务。
 - 已具备：计划轨、执行轨、节点级足迹、计划/执行对齐、可重置世界、本地/云上分离记账、远端 RTT 统计。
-- 复杂任务试点 L1 已补齐 8 道题：4 道实证分析（penguins/iris/wine/gapminder）与 4 道 SWE，
-  每道 4 阶段、1 个人工门；共 25 个 L1 episode 配置（12 scripted + 4 deepseek Penguins + 9 条人工门策略）。
+- 复杂任务试点 L1 已补齐 8 道题：4 道实证分析（penguins/iris/wine/gapminder，每题 4 阶段 + 1 个人工门）与 4 道 SWE（每题 3 阶段）；共 41 个 L1 episode 配置（12 scripted + 4 deepseek Penguins + 9 条人工门策略 + 16 条 pilot）。
+  16 条 pilot 为 8 题 × {oracle, pool20}、seed 0、逐题使用同一 agent/planner 配置；每条 run 除已有产物外还导出 `workflow.json` 与 `load.csv`。
   Penguins 的 4 条旧协议 LLM 运行按 33 项检查通过（1.0），`scripted-01` 已按 37 项检查重跑通过；
   S1–S5.5 已具备工具池 profile、请求级 trace、0/5/20/40 校准、12 组声明差分探针和四档用户模拟器（auto / scripted_user / llm_user / human）。
 
 这些受控任务**不是**“复杂任务”本身，而是复杂任务接入前的测量底座。复杂任务族已经开始
-接入：L1（4 阶段、1 个人工门）先跑通；单次实际执行约 0.5–1.5 分钟，仍小于小时级负载，L2（论文全流程）随后（见“下一步”）。
+接入：L1（实证分析 4 阶段 + 1 门，SWE 3 阶段）先跑通；单次实际执行约 20 秒–2 分钟，仍小于小时级负载，L2（论文全流程）随后（见“下一步”）。
 
 ## 提供什么
 
@@ -54,6 +54,7 @@
   预期输出与成功标准。
 - **执行轨迹**：每次 LLM 调用与工具调用都记入 `trace.jsonl`，包含重试、
   HTTP 尝试、审批决定与错误。
+- **工作流图与负载表**：每次运行自动从 `trace.jsonl` 导出 `workflow.json`（节点、边、关键路径、门等待、阶段）和 `load.csv`（每节点 token、延迟、缓存、字节、沙箱资源）。
 - **节点级时空足迹**：每次工具调用的延迟、字节数、CPU、RSS、显存、执行模式与环境哈希；
   测不到的值写 `null`，不写 `0`。
 - **计划 vs 执行**：计划 DAG 与执行 DAG 的节点/边 P/R/F1，以及顺序违规。
@@ -100,13 +101,13 @@ python -m venv .venv
 .venv/Scripts/python.exe -m pip install -r requirements.txt
 copy .env.example .env        # 填 DEEPSEEK_API_KEY
 .venv/Scripts/python.exe -m runner.cli run --episode episodes/customer-tickets-001-deepseek-02.yaml --force
-.venv/Scripts/python.exe -m unittest discover -s tests -v          # 182 条
+.venv/Scripts/python.exe -m unittest discover -s tests -v          # 192 条
 .venv/Scripts/python.exe scripts/acceptance.py customer-tickets    # 按任务族验收
 ```
 
 直接跑 `runner.cli run` 时产物写入 `code/runs/<episode_id>/`；跑族验收脚本
 `scripts/acceptance.py` 时写入 `code/runs/<任务族>/<episode_id>/`。两者都含
-`workspace/`、`plan.json`、`trace.jsonl`、`eval.json`、`run_meta.json`。
+`workspace/`、`plan.json`、`trace.jsonl`、`eval.json`、`run_meta.json`，以及 `workflow.json`、`load.csv`。
 
 ## 查看任务 DAG
 
@@ -117,6 +118,17 @@ DAG 是计划模型生成的，不是手写图。`steps` 是节点，`depends_on
 .venv/Scripts/python.exe scripts/show_dag.py runs/data-reconciliation/dr-001-deepseek-03
 .venv/Scripts/python.exe scripts/show_dag.py runs/data-reconciliation/dr-001-deepseek-03 --format mermaid
 ```
+
+## 查看执行工作流
+
+`workflow.json` 是从 `trace.jsonl` 导出的实际执行图（含计划节点、LLM 调用、工具调用、门等待和提交），`load.csv` 一节点一行。
+
+```bash
+.venv/Scripts/python.exe scripts/show_workflow.py runs/<episode>
+.venv/Scripts/python.exe scripts/show_workflow.py runs/<episode> --format mermaid
+```
+
+`scripts/export_workflow.py <run 目录或父目录>` 可对已有 run 重建这两个文件。
 
 ## 结果
 
@@ -164,6 +176,14 @@ DAG 是计划模型生成的，不是手写图。`steps` 是节点，`depends_on
 
 这是单次、单模型样本，不能当作稳定性结论；它的意义是证明“本地 runner → 网络 →
 云上真实工具”的端到端测量链路成立。
+
+### L1 试点：8 题 × {oracle, pool20}（2026-12-15）
+
+16 条 pilot（8 题 × 2 profile，seed 0，agent `deepseek-flash`、planner `deepseek-chat`，`scripted_user` lenient 门）全部提交，15 条 `eval.status=pass`、1 条 `fail`：`l1-gapminder-001-pilot-s0-pool20`（score 0.9444）产物检查全过，但只结束 3 个阶段，缺 `stage_end data_check`，`stage_ends_total matched=3`。oracle 8/8 通过，pool20 7/8 通过。
+
+- 均值 oracle → pool20：tokens 147,236 → 213,262（总 1,177,886 → 1,706,097）；steps 23.1 → 25.3；tool_calls 22.1 → 24.3；llm_calls 16.5 → 19.3；workflow 节点 40.1 → 45.0。
+- planner 改用 `deepseek-chat` 后单次规划延迟约 3–4 秒、`plan_tokens` 每条约 1.4k–2.7k（对比 v4-pro 历史 140–305 秒、11k–22k tokens）；16 条计划关系均为 `diverged`。
+- 16 条均产出 `workflow.json` 与 `load.csv`，`load.csv` 行数等于节点数；这些是单 seed、单模型、n=8 的描述统计，不是因果结论。
 
 ## 复现与测量规则
 

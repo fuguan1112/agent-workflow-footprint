@@ -112,8 +112,8 @@ episode 的 `host` 配置；在 AutoDL 上跑时设成 `cloud_vm`，资源字段
 每道 4 阶段 + 1 个人工门。S1–S5.5 已补齐工具池 profile、请求级 trace、0/5/20/40 校准、
 12 组声明差分探针和四档用户模拟器（`runner/user_simulator.py`）；校准产物在
 `runs/_calibration/`，运行脚本为 `scripts/calibrate_tools.py` 与
-`scripts/probe_tool_differential.py`。L1 共 25 条 episode（12 scripted + 4 deepseek
-Penguins + 9 条人工门策略）。以下以 `l1-penguins-001` 为例。
+`scripts/probe_tool_differential.py`。L1 共 41 条 episode（12 scripted + 4 deepseek
+Penguins + 9 条人工门策略 + 16 条 8 题×{oracle,pool20} pilot）。以下以 `l1-penguins-001` 为例。
 
 任务：复现 Gorman et al. (2014) 的 Palmer Penguins 描述性形态测量，输出
 `analysis/results.json`、`figures/body_mass_by_species_sex.svg` 和六节
@@ -153,6 +153,8 @@ steps=17、tool_calls=15、llm_calls=0；lenient/strict 共 6 条 pass 1.0；ran
 s0/s2 因拒绝后脚本仍按固定顺序 submit 而仅 `gate_approved` 失败（score 0.973，
 `gate_decision=reject`，`rejection_count=1`，rework=0）。
 
+L1 pilot（2026-12-15）：8 题 × {oracle, pool20} = 16 条（`l1-*-pilot-s0-*`），agent `deepseek-flash`、planner `deepseek-chat`（本轮默认 planner 由 v4-pro 改为 deepseek-chat，默认 max_tokens=4096）、`scripted_user` lenient、seed 0。15 条 pass / 1 条 fail：`l1-gapminder-001-pilot-s0-pool20` score 0.9444，只结束 3 个阶段（缺 `stage_end_data_check`）。均值 oracle → pool20：tokens 147,236 → 213,262，steps 23.1 → 25.3，tool_calls 22.1 → 24.3；16 条计划关系均为 diverged。每条 run 均产出 `workflow.json` 与 `load.csv`。
+
 历史运行还暴露过两个失败模式：模型写超大脚本时，单次 completion 的 2048 token
 上限会把 tool call 参数截断成 `{"_raw": ...}`（已用 `agent.max_tokens=8192` 缓解）；
 MCP stdio 在 Windows 默认代码页下遇到 `−`（U+2212）会报 `UnicodeEncodeError`
@@ -178,6 +180,8 @@ runs/fs-001-scripted-01/
   trace.jsonl       # 唯一事实源：episode_start / plan / llm_call / tool_call / stage_* / human_gate_* / submit / eval
   eval.json         # 判分结果 + stage_summary
   run_meta.json     # host_id/host_role/env_hash/tools/limits/tokens/plan_tokens/exec_tokens/llm_calls/network_rtt/git_commit/stage_summary/error
+  workflow.json     # 从 trace 导出的执行图（节点/边/关键路径/阶段/门等待）
+  load.csv          # 每节点一行的 token/延迟/缓存/字节/沙箱资源表
 ```
 
 `trace.jsonl` 的 `tool_call` 节点带：`latency_ms`、`bytes_in/out`、`cpu_pct`、`rss_mb`、
@@ -208,6 +212,21 @@ runs/fs-001-scripted-01/
 
 默认输出节点表（id、工具、深度、动作）与边；`--format mermaid` 可直接粘进 GitHub 的 mermaid 代码块。
 
+## 查看执行工作流
+
+`workflow.json` 和 `load.csv` 由 `runner/workflow.py` 从 `trace.jsonl` 构建（`workflow.v1`）；
+`run_episode` 结束时自动写出，也可对旧 run 重建：
+
+```powershell
+.venv\Scripts\python.exe scripts\show_workflow.py runs\<episode>
+.venv\Scripts\python.exe scripts\show_workflow.py runs\<episode> --format mermaid
+.venv\Scripts\python.exe scripts\export_workflow.py runs\<episode>
+```
+
+`workflow.json` 节点类型为 plan / llm_call / tool_call / gate_wait / submit；阶段区间在
+`derived.stage_spans`，门等待单独成节点且 gate.request 工具节点 `active_ms` 扣除等待，
+避免关键路径双算。
+
 ## 目录
 
 ```text
@@ -215,7 +234,7 @@ code/
   runner/           # 编排器 / agent / tools / observe / eval
   tasks/            # 任务合同 + 初始 workspace（L0 三族 38 题 + 复杂任务试点）
   episodes/         # 运行配置（scripted / deepseek）+ 脚本化动作
-  tests/            # 冒烟、mocked OpenAI、工具、策略、服务生命周期、远端、阶段/人工门、S1–S5.5（182 条）
+  tests/            # 冒烟、mocked OpenAI、工具、策略、服务生命周期、远端、阶段/人工门、S1–S5.5、workflow 导出（192 条）
   scripts/          # 按任务族验收、审计、DAG 查看
   .vscode/          # 解释器与编码设置
   requirements.txt

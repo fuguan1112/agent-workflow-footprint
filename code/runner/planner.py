@@ -190,7 +190,7 @@ class Planner:
         self.model = str(
             cfg.get("model")
             or os.environ.get("PLANNER_MODEL")
-            or "deepseek-v4-pro"
+            or "deepseek-chat"
         )
         self.base_url = str(
             cfg.get("base_url")
@@ -200,7 +200,7 @@ class Planner:
         ).rstrip("/")
         self.api_key_env = str(cfg.get("api_key_env") or "DEEPSEEK_API_KEY")
         self.temperature = float(cfg.get("temperature", 0.2))
-        self.max_tokens = int(cfg.get("max_tokens", 900))
+        self.max_tokens = int(cfg.get("max_tokens", 4096))
         self.timeout_s = float(cfg.get("timeout_s", 120))
         self.tool_names = {str(tool.get("name")) for tool in tools if tool.get("name")}
         self.last_ttft_ms: float | None = None

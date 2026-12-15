@@ -25,6 +25,7 @@ from .service_registry import ServiceRegistry, preflight_services
 from .tools import ToolRuntime, build_registry, extract_initial_archive, snapshot_dir
 from .tool_pool import MOCK_MANIFESTS, PROFILES, resolve_profile
 from .user_simulator import summarize_gate_events
+from .workflow import write_workflow
 
 # Fallback only: task.budget and episode.limits should set an explicit budget.
 # These defaults match the common B1 task size instead of silently truncating a
@@ -1099,6 +1100,7 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
         "llm_calls": llm_calls,
         "tokens": tokens,
     })
+    write_workflow(run_dir)
 
     return {
         "run_dir": str(run_dir),
