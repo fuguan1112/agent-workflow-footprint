@@ -183,22 +183,27 @@ class BudgetAndErrorTest(unittest.TestCase):
         exhausted = [e for e in events if e["type"] == "budget_exhausted"]
         self.assertEqual(exhausted[-1]["payload"]["reason"], "step_limit")
 
-    def test_usd_limit_writes_budget_event(self):
+    def test_legacy_usd_limit_is_ignored_and_token_limit_is_enforced(self):
         episode, runs = _fixture(
-            self.root, tool_calls=0, max_tool_calls=8, max_steps=5,
-            pricing={"input_per_1m": 1.0, "output_per_1m": 0.0}, max_usd=0.5,
+            self.root, tool_calls=0, max_tool_calls=8, max_steps=5, max_usd=0.5,
         )
+        data = json.loads(episode.read_text(encoding="utf-8"))
+        data["limits"]["max_tokens"] = 500_000
+        episode.write_text(json.dumps(data), encoding="utf-8")
         with patch("runner.orchestrator.make_agent", return_value=_CostAgent()):
             result = run_episode(episode, runs_dir=runs, force=True)
         self.assertEqual(result["status"], "budget_exhausted")
-        self.assertEqual(result["cost_usd"], 1.0)
+        self.assertEqual(result["tokens"], 1_000_000)
+        meta = json.loads((Path(result["run_dir"]) / "run_meta.json").read_text(encoding="utf-8"))
+        self.assertNotIn("max_usd", meta["limits"])
+        self.assertNotIn("cost_usd", meta)
         events = [
             json.loads(line)
             for line in (Path(result["run_dir"]) / "trace.jsonl").read_text(encoding="utf-8").splitlines()
             if line.strip()
         ]
         exhausted = [e for e in events if e["type"] == "budget_exhausted"]
-        self.assertEqual(exhausted[-1]["payload"]["reason"], "usd_limit")
+        self.assertEqual(exhausted[-1]["payload"]["reason"], "token_limit")
 
     def test_agent_exception_writes_eval_and_meta(self):
         episode, runs = _fixture(self.root, tool_calls=0, max_tool_calls=1)

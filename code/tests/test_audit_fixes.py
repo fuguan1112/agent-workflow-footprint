@@ -139,11 +139,8 @@ class LlmCallTraceTest(unittest.TestCase):
         if self.root.exists():
             shutil.rmtree(self.root)
 
-    def test_one_llm_call_per_request_with_delta_cost(self):
-        episode, runs = _fixture(
-            self.root, plan_track=True,
-            pricing={"input_per_1m": 1.0, "output_per_1m": 2.0},
-        )
+    def test_one_llm_call_per_request_with_token_usage(self):
+        episode, runs = _fixture(self.root, plan_track=True)
         with patch("runner.orchestrator.make_agent", return_value=_MetaAgent()):
             result = run_episode(episode, runs_dir=runs, force=True)
 
@@ -161,31 +158,29 @@ class LlmCallTraceTest(unittest.TestCase):
         self.assertEqual(meta["request_ids"], ["req-1", "req-2", "req-3"])
         self.assertEqual(meta["model_version"], "fp-1")
         self.assertEqual(meta["tokens"], 660)
+        self.assertEqual(meta["plan_tokens"], 0)
+        self.assertEqual(meta["exec_tokens"], 660)
         self.assertEqual(sum(e["usage"]["total_tokens"] for e in llm_calls), meta["tokens"])
 
-        expected = [
-            round(100 / 1e6 * 1.0 + 10 / 1e6 * 2.0, 9),
-            round(200 / 1e6 * 1.0 + 20 / 1e6 * 2.0, 9),
-            round(300 / 1e6 * 1.0 + 30 / 1e6 * 2.0, 9),
-        ]
-        self.assertEqual([e["cost_usd"] for e in llm_calls], expected)
-        self.assertEqual(
-            [e["cost_usd_cumulative"] for e in llm_calls],
-            [round(sum(expected[: i + 1]), 9) for i in range(3)],
-        )
-        self.assertAlmostEqual(sum(expected), 0.00072, places=9)
-        self.assertEqual(round(sum(e["cost_usd"] for e in llm_calls), 6), meta["cost_usd"])
-        self.assertEqual(llm_calls[-1]["cost_usd_cumulative"], round(sum(expected), 9))
+        self.assertEqual([e["total_tokens"] for e in llm_calls], [110, 220, 330])
+        self.assertTrue(all("cost_usd" not in e for e in llm_calls))
+        self.assertNotIn("cost_usd", meta)
+        self.assertNotIn("max_usd", meta["limits"])
+        self.assertEqual(result["eval"]["token_usage"], {
+            "plan_tokens": 0, "exec_tokens": 660, "total_tokens": 660,
+            "prompt_tokens": 600, "completion_tokens": 60,
+        })
 
         start = next(e for e in events if e["type"] == "episode_start")
         end = next(e for e in events if e["type"] == "episode_end")
         self.assertTrue(start["plan_track"])
         self.assertEqual(start["limits"]["max_steps"], 6)
-        self.assertEqual(start["pricing"], {"input_per_1m": 1.0, "output_per_1m": 2.0})
+        self.assertNotIn("pricing", start)
+        self.assertNotIn("max_usd", start["limits"])
         self.assertEqual(start["llm_calls"], 0)
         self.assertEqual(end["llm_calls"], 3)
         self.assertEqual(end["tokens"], 660)
-        self.assertEqual(end["cost_usd"], meta["cost_usd"])
+        self.assertNotIn("cost_usd", end)
         self.assertIsNone(meta["network_rtt_ms"])
         self.assertIsNotNone(meta["sampling_overhead_ms"])
         self.assertGreaterEqual(meta["sampling_overhead_ms"], 0.0)
@@ -240,17 +235,18 @@ class LimitsTest(unittest.TestCase):
         episode, runs = _fixture(
             self.root,
             budget={"max_steps": 5, "max_tool_calls": 5, "max_tokens": 0, "max_usd": 0},
-            limits={"max_usd": 0.5},
-            pricing={"input_per_1m": 1.0, "output_per_1m": 0.0},
+            limits={"max_tokens": 500_000},
         )
         with patch("runner.orchestrator.make_agent", return_value=_CostAgent()):
             result = run_episode(episode, runs_dir=runs, force=True)
         meta = json.loads((Path(result["run_dir"]) / "run_meta.json").read_text(encoding="utf-8"))
 
         self.assertEqual(result["status"], "budget_exhausted")
-        self.assertEqual(meta["limits"]["max_usd"], 0.5)
-        self.assertEqual(meta["limits_sources"]["max_usd"], "episode")
-        self.assertTrue(meta["budget_enforced"])
+        self.assertEqual(meta["limits"]["max_tokens"], 500_000)
+        self.assertEqual(meta["limits_sources"]["max_tokens"], "episode")
+        self.assertEqual(meta["plan_tokens"], 0)
+        self.assertEqual(meta["exec_tokens"], 1_000_000)
+        self.assertNotIn("cost_usd", meta)
 
 
 class ToolAndEvalTest(unittest.TestCase):

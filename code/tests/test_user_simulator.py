@@ -408,6 +408,17 @@ class GateModeEndToEndTest(unittest.TestCase):
             self.assertEqual(evaluation["gate_summary"]["decisions"][0]["decision"], "reject")
             self.assertTrue((run_dir / "workspace" / "gates" / "pi_review.decision.json").is_file())
 
+    def test_omitted_gate_mode_defaults_to_scripted_user(self) -> None:
+        with scratch(self._testMethodName) as tmp:
+            result, run_dir = self._run(tmp, {})
+            evaluation = result["eval"]
+            self.assertEqual(evaluation["gate_mode"], "scripted_user")
+            self.assertEqual(evaluation["gate_actor"], "simulator")
+            self.assertTrue(evaluation["gate_simulated"])
+            self.assertEqual(evaluation["gate_decision"], "approve")
+            meta = json.loads((run_dir / "run_meta.json").read_text(encoding="utf-8"))
+            self.assertEqual(meta["gate_mode"], "scripted_user")
+
     def test_auto_gate_mode_is_marked_auto_and_not_human(self) -> None:
         with scratch(self._testMethodName) as tmp:
             result, run_dir = self._run(tmp, {"gate_mode": "auto"})

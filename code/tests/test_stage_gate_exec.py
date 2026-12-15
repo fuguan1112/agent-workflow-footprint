@@ -99,7 +99,7 @@ class ExecutionToolTest(unittest.TestCase):
     def test_gate_waits_for_decision_file(self) -> None:
         with working_dir(self._testMethodName) as tmp:
             workspace = Path(tmp) / "workspace"
-            registry = build_registry(workspace, None, ["gate.request"])
+            registry = build_registry(workspace, None, ["gate.request"], gate_options={"mode": "human"})
             tools = ToolRuntime(workspace, registry=registry)
 
             def approve() -> None:
@@ -128,7 +128,7 @@ class ExecutionToolTest(unittest.TestCase):
     def test_gate_timeout_returns_pending(self) -> None:
         with working_dir(self._testMethodName) as tmp:
             workspace = Path(tmp) / "workspace"
-            registry = build_registry(workspace, None, ["gate.request"])
+            registry = build_registry(workspace, None, ["gate.request"], gate_options={"mode": "human"})
             tools = ToolRuntime(workspace, registry=registry)
             result = tools.call("gate.request", {
                 "op": "request", "gate_id": "missing", "timeout_s": 0,

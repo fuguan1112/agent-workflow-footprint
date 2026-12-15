@@ -13,7 +13,7 @@ from typing import Any
 
 from .tool_pool import PROFILES
 from .user_simulator import GATE_MODES, resolve_policy
-from .user_simulator import GATE_MODES, resolve_policy, validate_policy
+from .user_simulator import validate_policy
 
 SUCCESS_CHECK_TYPES = {
     "file_equals",
@@ -45,7 +45,6 @@ BUDGET_KEYS = {
     "max_steps",
     "max_tool_calls",
     "max_tokens",
-    "max_usd",
     "max_wall_s",
 }
 
@@ -79,17 +78,6 @@ def _check_budget(budget: Any, where: str) -> None:
         )
 
 
-def _check_pricing(pricing: Any, where: str) -> None:
-    if pricing is None:
-        return
-    _need(isinstance(pricing, dict), f"{where} must be an object")
-    for key in ("input_per_1m", "output_per_1m"):
-        if key in pricing:
-            value = pricing[key]
-            _need(
-                isinstance(value, (int, float)) and not isinstance(value, bool) and value >= 0,
-                f"{where}.{key} must be a non-negative number",
-            )
 
 
 def _check_planner(planner: Any, where: str) -> None:
@@ -100,12 +88,10 @@ def _check_planner(planner: Any, where: str) -> None:
         _need(isinstance(planner["enabled"], bool), f"{where}.planner.enabled must be boolean")
     if "stream" in planner:
         _need(isinstance(planner["stream"], bool), f"{where}.planner.stream must be boolean")
-    if "pricing" in planner:
-        _check_pricing(planner.get("pricing"), f"{where}.planner.pricing")
 
 
 def _check_gate(episode: dict[str, Any], where: str) -> None:
-    gate_mode = episode.get("gate_mode", "human")
+    gate_mode = episode.get("gate_mode", "scripted_user")
     _need(
         isinstance(gate_mode, str) and gate_mode in GATE_MODES,
         f"{where}.gate_mode must be one of auto/scripted_user/llm_user/human",
@@ -321,7 +307,6 @@ def validate_episode(episode: Any, *, source: str | Path | None = None) -> dict[
                 f"{where}.limits.{key} must be a non-negative number",
             )
 
-    _check_pricing(episode.get("pricing"), f"{where}.pricing")
     _check_planner(episode.get("planner"), where)
 
     tool_options = episode.get("tool_options")
@@ -342,7 +327,7 @@ def validate_episode(episode: Any, *, source: str | Path | None = None) -> dict[
                 f"{where}.sampling.hz must be in (0, 200]",
             )
 
-    gate_mode = episode.get("gate_mode", "human")
+    gate_mode = episode.get("gate_mode", "scripted_user")
     _need(
         isinstance(gate_mode, str) and gate_mode in GATE_MODES,
         f"{where}.gate_mode must be one of {'/'.join(GATE_MODES)}",

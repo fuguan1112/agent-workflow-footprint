@@ -136,7 +136,6 @@ def normalize_plan(
         "edges": edges,
         "assumptions": assumptions_out,
         "usage": {"prompt_tokens": 0, "completion_tokens": 0},
-        "cost_usd": 0.0,
         "parse_retries": 0,
         "raw_response_hash": "",
     }
@@ -152,7 +151,6 @@ class PlanResult:
     request_id: str | None = None
     response_model: str | None = None
     system_fingerprint: str | None = None
-    cost_usd: float | None = None
     parse_retries: int = 0
     usage_raw: dict[str, Any] = field(default_factory=dict)
     messages: list[dict[str, Any]] | None = None
@@ -181,7 +179,6 @@ class Planner:
         episode_id: str,
         prompt: str,
         budget: dict[str, Any],
-        pricing: dict[str, Any] | None = None,
     ) -> None:
         self.cfg = dict(cfg)
         self.tools = tools
@@ -189,7 +186,6 @@ class Planner:
         self.episode_id = episode_id
         self.prompt = prompt
         self.budget = budget
-        self.pricing = pricing or {}
         self.provider = str(cfg.get("provider") or "deepseek")
         self.model = str(
             cfg.get("model")
@@ -320,18 +316,6 @@ class Planner:
             raise PlannerError(f"planner response is not JSON: {exc}") from exc
         return data, round((time.perf_counter() - t0) * 1000, 2)
 
-    def _cost(self, usage: dict[str, Any]) -> float | None:
-        input_price = float(self.pricing.get("input_per_1m", 0) or 0)
-        output_price = float(self.pricing.get("output_per_1m", 0) or 0)
-        if not self.pricing or (input_price <= 0 and output_price <= 0):
-            return None
-        prompt_tokens = int(usage.get("prompt_tokens", 0) or 0)
-        completion_tokens = int(usage.get("completion_tokens", 0) or 0)
-        return round(
-            prompt_tokens / 1_000_000 * input_price
-            + completion_tokens / 1_000_000 * output_price,
-            9,
-        )
 
     def plan(self) -> PlanResult:
         messages = self._messages()
@@ -377,7 +361,6 @@ class Planner:
             plan["usage"] = usage
             plan["parse_retries"] = parse_retries
             plan["raw_response_hash"] = hashlib.sha256(content.encode("utf-8")).hexdigest()[:16]
-            plan["cost_usd"] = self._cost(usage)
             finish_reason = data["choices"][0].get("finish_reason")
             request_meta = dict(self._request_meta)
             return PlanResult(
@@ -390,7 +373,6 @@ class Planner:
                 request_id=data.get("id"),
                 response_model=data.get("model"),
                 system_fingerprint=data.get("system_fingerprint"),
-                cost_usd=plan["cost_usd"],
                 parse_retries=parse_retries,
                 messages=request_meta.get("messages"),
                 messages_sha256=request_meta.get("messages_sha256"),

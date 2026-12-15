@@ -30,12 +30,12 @@ The dataset records two things:
 1. **Workflow** — which nodes the task is decomposed into, how they depend on
    each other, whether execution departs from the plan, and where the first
    departure happens.
-2. **Spatiotemporal load** — latency, CPU/GPU/memory, bytes, tokens and cost per
+2. **Spatiotemporal load** — latency, CPU/GPU/memory, bytes and tokens per
    node, and how these quantities distribute over time (stages, retries,
    waiting) and space (local bare metal, cloud VM, remote tools, network paths).
 
 In short: **not only whether the answer was right, but how it was
-produced and what each step cost.**
+produced and how many tokens each step used.**
 
 ## Where the project stands (B1/B2 transition)
 
@@ -112,7 +112,7 @@ flowchart LR
   E --> F["trace.jsonl<br/>llm_call · tool_call · http_attempt"]
   F --> G["Evaluator"]
   G --> H["eval.json<br/>checks · score"]
-  D --> I["run_meta.json<br/>limits · cost · resources"]
+  D --> I["run_meta.json<br/>limits · tokens · resources"]
 ```
 
 The evaluator runs after the world is frozen: it reads the workspace, the live
@@ -162,7 +162,7 @@ A direct `run` writes `code/runs/<episode>/`; `scripts/acceptance.py` writes
 | `plan.json` | planner model | DAG: `steps` (nodes) and `edges` / `depends_on` |
 | `trace.jsonl` | orchestrator | Append-only event log; the source of truth for what ran |
 | `eval.json` | evaluator | Per-check results, pass/fail, score |
-| `run_meta.json` | orchestrator | Host, limits, cost, token usage, tool versions, workspace digests, network RTT stats, git commit provenance |
+| `run_meta.json` | orchestrator | Host, limits, token usage, tool versions, workspace digests, network RTT stats, git commit provenance |
 
 ## Reading the task DAG
 
@@ -238,7 +238,7 @@ a cloud VM through an SSH tunnel, with `deepseek-flash` executing and
 - Server-side footprint on the cloud host was not collected
   (`remote_server_footprint_null=4`); the host ran in no-GPU mode (no cards were
   available), so GPU memory was `null` for all four calls. This is an
-  environment limitation, not a sampler failure; total cost $0.00272.
+  environment limitation, not a sampler failure; total tokens 4,973.
 - Artifacts: `code/runs/customer-tickets-004-remote-tunnel-deepseek-01/` (a
   direct `runner.cli run` writes at the top level; the family acceptance script
   writes `code/runs/<family>/`).

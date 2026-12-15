@@ -1654,7 +1654,7 @@ class GateAdapter(ToolAdapter):
         self.workspace = Path(workspace).resolve()
         self.workspace.mkdir(parents=True, exist_ok=True)
         self.options = dict(options or {})
-        self.mode = str(self.options.get("mode") or "human")
+        self.mode = str(self.options.get("mode") or "scripted_user")
         if self.mode not in {"auto", "scripted_user", "llm_user", "human"}:
             raise ValueError(
                 f"unknown gate mode: {self.mode!r}; allowed=auto, scripted_user, llm_user, human"

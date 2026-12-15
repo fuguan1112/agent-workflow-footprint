@@ -33,7 +33,6 @@ DEFAULT_LIMITS: dict[str, Any] = {
     "max_steps": 20,
     "max_tool_calls": 25,
     "max_tokens": 0,
-    "max_usd": 0.0,
 }
 
 
@@ -219,7 +218,7 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
     trace = TraceWriter(run_dir, episode_id)
     ehash = env_hash()
     seed = int(episode.get("seed", task.get("seed", 0)) or 0)
-    gate_mode = str(episode.get("gate_mode") or "human")
+    gate_mode = str(episode.get("gate_mode") or "scripted_user")
     gate_policy_id: str | None = episode.get("gate_policy_id")
     gate_policy: dict[str, Any] | None = None
     gate_policy_version: str | None = None
@@ -259,24 +258,20 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
     permissions = episode.get("permissions") or task.get("permissions") or {}
 
     limits, limits_sources = _merge_limits(task.get("budget"), episode.get("limits"))
+    # Legacy USD budget fields are ignored: this runner budgets and reports tokens only.
+    limits.pop("max_usd", None)
+    limits_sources.pop("max_usd", None)
     max_steps = _int_limit(limits, "max_steps", int(DEFAULT_LIMITS["max_steps"]))
     max_tool_calls = _int_limit(limits, "max_tool_calls", int(DEFAULT_LIMITS["max_tool_calls"]))
     max_tokens = int(limits.get("max_tokens", 0) or 0)
-    max_usd = float(limits.get("max_usd", 0) or 0)
     effective_limits = {
         **limits,
         "max_steps": max_steps,
         "max_tool_calls": max_tool_calls,
         "max_tokens": max_tokens,
-        "max_usd": max_usd,
     }
     for key in DEFAULT_LIMITS:
         limits_sources.setdefault(key, "default")
-
-    pricing = episode.get("pricing") or task.get("pricing") or {}
-    input_price = float(pricing.get("input_per_1m", 0) or 0)
-    output_price = float(pricing.get("output_per_1m", 0) or 0)
-    pricing_known = bool(pricing) and (input_price > 0 or output_price > 0)
 
     tool_options: dict[str, dict[str, Any]] = {}
     for source in (task.get("tool_options"), episode.get("tool_options")):
@@ -309,21 +304,6 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
         **(episode_planner if isinstance(episode_planner, dict) else {}),
     }
     planner_enabled = bool(planner_cfg.get("enabled", False))
-    planner_pricing: dict[str, Any] = {}
-    if planner_enabled:
-        configured_planner_pricing = planner_cfg.get("pricing")
-        if isinstance(configured_planner_pricing, dict) and configured_planner_pricing:
-            planner_pricing = configured_planner_pricing
-        elif str(planner_cfg.get("model") or "") == str(model or ""):
-            planner_pricing = pricing
-    planner_input_price = float(planner_pricing.get("input_per_1m", 0) or 0)
-    planner_output_price = float(planner_pricing.get("output_per_1m", 0) or 0)
-    planner_pricing_known = (
-        not planner_enabled
-        or (bool(planner_pricing) and (planner_input_price > 0 or planner_output_price > 0))
-    )
-    cost_complete = pricing_known and planner_pricing_known
-    budget_enforced = not (max_usd > 0 and not cost_complete)
     planner_result = None
     external_plan: dict[str, Any] | None = None
     plan_source = "agent"
@@ -333,9 +313,10 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
     step = 0
     tool_calls = 0
     tokens = 0
+    plan_tokens = 0
+    exec_tokens = 0
     prompt_tokens = 0
     completion_tokens = 0
-    cost_usd = 0.0
     llm_calls = 0
     last_prompt_tokens = 0
     request_ids: list[str] = []
@@ -352,7 +333,6 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
         action: Any,
         step_no: int,
         parent_id: str | None,
-        delta_cost: float | None,
         phase: str = "exec",
     ) -> bool:
         """Write one llm_call per real provider request (plan/tool batch/submit).
@@ -360,10 +340,9 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
         Returns True when the action actually came from a model.  Queued
         tool_calls carry no model and are not separate requests.
         """
-        nonlocal llm_calls, cost_usd, resolved_model_version, last_prompt_tokens
+        nonlocal llm_calls, resolved_model_version, last_prompt_tokens
         if not getattr(action, "model", None):
             return False
-        priced = delta_cost is not None
         llm_calls += 1
         request_id = getattr(action, "request_id", None)
         if request_id:
@@ -373,8 +352,6 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
         version = fingerprint or response_model
         if phase == "exec" and resolved_model_version is None and version:
             resolved_model_version = version
-        if priced:
-            cost_usd += round(float(delta_cost), 9)
         usage = action.usage or {}
         usage_raw = getattr(action, "usage_raw", None) or usage
         prompt_now = int(usage_raw.get("prompt_tokens") or 0)
@@ -432,8 +409,6 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
             "truncated": bool(getattr(action, "truncated", False)),
             "flops_est": None,
             "flops_method": None,
-            "cost_usd": round(float(delta_cost), 9) if priced else None,
-            "cost_usd_cumulative": round(cost_usd, 9) if priced else None,
             "exec_mode": "provider_api",
             "measurement_location": measurement_location,
             "env_hash": ehash,
@@ -474,7 +449,6 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
         "gate_simulated": gate_simulated,
         "gate_policy": gate_policy,
         "limits": effective_limits,
-        "pricing": pricing if pricing_known else None,
         "permissions": permissions,
         "llm_calls": 0,
     })
@@ -488,14 +462,6 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
             "warnings": preflight.get("warnings", []),
             "status": "warning" if preflight.get("port_release_failed") else "ok",
         })
-    if max_usd > 0 and not cost_complete:
-        reason = "no_pricing" if not pricing_known else "planner_pricing_missing"
-        trace.write({
-            "type": "budget_unenforced", "step_id": 0, "node_id": "budget",
-            "payload": {"max_usd": max_usd, "reason": reason},
-            "status": "ok",
-        })
-
     obs = Observation(kind="task", content=task["prompt"])
 
     try:
@@ -519,7 +485,6 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
                 episode_id=episode_id,
                 prompt=task["prompt"],
                 budget=effective_limits,
-                pricing=planner_pricing if planner_pricing_known and planner_pricing else None,
             )
             planner_result = planner.plan()
             external_plan = planner_result.plan
@@ -534,10 +499,13 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
             plan_completion = int(plan_usage.get("completion_tokens", 0) or 0)
             prompt_tokens += plan_prompt
             completion_tokens += plan_completion
+            plan_total = 0
             if planner_result.usage:
-                tokens += int(
+                plan_total = int(
                     plan_usage.get("total_tokens", 0) or (plan_prompt + plan_completion)
                 )
+                tokens += plan_total
+                plan_tokens += plan_total
             trace.write({
                 "type": "plan",
                 "step_id": 0,
@@ -551,7 +519,6 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
                 "edges": plan.get("edges", []),
                 "usage": planner_result.usage,
                 "latency_ms": planner_result.latency_ms,
-                "cost_usd": planner_result.cost_usd if planner_pricing_known else None,
                 "parse_retries": planner_result.parse_retries,
                 "status": "ok",
             })
@@ -578,7 +545,6 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
                 ),
                 0,
                 None,
-                planner_result.cost_usd if planner_pricing_known else None,
                 phase="plan",
             )
             last_node = "plan-1"
@@ -590,14 +556,6 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
                 })
                 status = "budget_exhausted"
                 budget_reason = "token_limit"
-            elif max_usd > 0 and cost_complete and cost_usd >= max_usd:
-                trace.write({
-                    "type": "budget_exhausted", "step_id": 0,
-                    "node_id": "b0", "payload": {"reason": "usd_limit", "cost_usd": round(cost_usd, 6), "max_usd": max_usd},
-                    "status": "budget_exhausted",
-                })
-                status = "budget_exhausted"
-                budget_reason = "usd_limit"
 
         agent = make_agent(
             episode["agent"], tools.list_tools(), ROOT,
@@ -615,13 +573,15 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
             ct = int(usage.get("completion_tokens", 0) or 0)
             prompt_tokens += pt
             completion_tokens += ct
+            exec_total = 0
             if action.usage:
-                tokens += int(usage.get("total_tokens", 0) or (pt + ct))
-            call_cost = pt / 1_000_000 * input_price + ct / 1_000_000 * output_price
+                exec_total = int(usage.get("total_tokens", 0) or (pt + ct))
+                tokens += exec_total
+                exec_tokens += exec_total
 
             # Every real API request is traced, including calls that trip a
-            # budget limit below; llm_call is the only place token/cost lives.
-            emit_llm_call(action, step, last_node, call_cost if pricing_known else None)
+            # budget limit below; llm_call is the only place token usage lives.
+            emit_llm_call(action, step, last_node)
 
             if max_tokens and tokens > max_tokens:
                 trace.write({
@@ -631,16 +591,6 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
                 })
                 status = "budget_exhausted"
                 budget_reason = "token_limit"
-                break
-
-            if max_usd > 0 and cost_complete and cost_usd >= max_usd:
-                trace.write({
-                    "type": "budget_exhausted", "step_id": step,
-                    "node_id": f"b{step}", "payload": {"reason": "usd_limit", "cost_usd": round(cost_usd, 6), "max_usd": max_usd},
-                    "status": "budget_exhausted",
-                })
-                status = "budget_exhausted"
-                budget_reason = "usd_limit"
                 break
 
             if action.kind == "plan":
@@ -954,16 +904,6 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
                     trace_events.append(json.loads(line))
                 except json.JSONDecodeError:
                     continue
-    if planner_result is None:
-        plan_cost: float | None = 0.0
-    elif planner_pricing_known:
-        plan_cost = planner_result.cost_usd
-    else:
-        plan_cost = None
-    exec_cost = (
-        round(max(cost_usd - float(plan_cost or 0.0), 0.0), 9)
-        if pricing_known else None
-    )
     alignment = compute_alignment(plan, trace_events)
     outcome = classify_outcome(str(evaluation.get("status") or "error"), plan_present, alignment)
     tool_call_events = [event for event in trace_events if event.get("type") == "tool_call"]
@@ -1012,11 +952,12 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
         "rework_llm_calls": gate_summary["rework_llm_calls"],
         "rework_tool_calls": gate_summary["rework_tool_calls"],
         "gate_summary": gate_summary,
-        "cost": {
-            "plan_usd": round(float(plan_cost), 9) if plan_cost is not None else None,
-            "exec_usd": exec_cost,
-            "total_usd": round(cost_usd, 9) if cost_complete else None,
-            "complete": cost_complete,
+        "token_usage": {
+            "plan_tokens": plan_tokens,
+            "exec_tokens": exec_tokens,
+            "total_tokens": tokens,
+            "prompt_tokens": prompt_tokens,
+            "completion_tokens": completion_tokens,
         },
     })
     (run_dir / "eval.json").write_text(
@@ -1091,15 +1032,10 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
         "tool_calls": tool_calls,
         "llm_calls": llm_calls,
         "tokens": tokens,
+        "plan_tokens": plan_tokens,
+        "exec_tokens": exec_tokens,
         "prompt_tokens": prompt_tokens,
         "completion_tokens": completion_tokens,
-        "cost_usd": round(cost_usd, 6) if cost_complete else None,
-        "pricing": pricing if pricing_known else None,
-        "planner_pricing": (
-            planner_pricing if planner_enabled and planner_pricing_known else None
-        ),
-        "cost_usd_complete": cost_complete,
-        "budget_enforced": budget_enforced,
         "plan_present": plan_present,
         "workspace_start": start_snapshot,
         "workspace_end": end_snapshot,
@@ -1131,8 +1067,6 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
         ),
         "planner": planner_cfg if planner_enabled else None,
         "plan_source": plan_source,
-        "plan_cost_usd": round(float(plan_cost), 9) if plan_cost is not None else None,
-        "exec_cost_usd": exec_cost,
         "resource_measurement": {
             "cpu": "process-tree cpu_time delta / wall time, percent of one core",
             "rss": "process-tree RSS peak",
@@ -1164,7 +1098,6 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
         "error_class": error["error_class"] if error else None,
         "llm_calls": llm_calls,
         "tokens": tokens,
-        "cost_usd": round(cost_usd, 6) if cost_complete else None,
     })
 
     return {
@@ -1175,6 +1108,5 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
         "tool_calls": tool_calls,
         "llm_calls": llm_calls,
         "tokens": tokens,
-        "cost_usd": round(cost_usd, 6) if cost_complete else None,
         "error": error,
     }

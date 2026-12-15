@@ -56,7 +56,6 @@ class _FakePlanner:
             usage={"prompt_tokens": 20, "completion_tokens": 10, "total_tokens": 30},
             latency_ms=2.0,
             model="fake-planner",
-            cost_usd=0.0,
         )
 
 

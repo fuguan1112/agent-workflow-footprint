@@ -5,12 +5,6 @@
 网络读取、阶段标记、人工门等工具形态；计划轨、执行轨、判分与节点级足迹都已跑通。复杂任务试点
 （论文全流程）的任务与 campaign 会逐步加进来，路线见根目录 Roadmap。
 
-## 为什么在本机跑
-
-- 要记录**本地权威的** CPU / RSS / GPU / 延迟，必须在真实硬件上测；云主机是虚拟机，数字不可比。
-- 底座早期只用本地文件工具，不需要 GPU；有 5060Ti 的 Windows 本机正合适。
-- 以后 AutoDL 只当“工具机/远程服务载体”，trace 里用 `measurement_location=cloud_vm`、资源字段 `null`，不混进本地数据。
-
 ## 环境
 
 - Windows 11，Python 3.12（仓库内已建好 `code/.venv`）。
@@ -72,20 +66,11 @@ episode 的 `host` 配置；在 AutoDL 上跑时设成 `cloud_vm`，资源字段
 
 - 工具白名单来自 `task.json` 的 `tools`；`episode.tools` 只做一致性检查，不再被忽略。
   `ToolRuntime` 会拒绝白名单外的工具，agent 也只看到白名单内的 schema。
-- `limits.max_usd` 需要 episode 里的 `pricing` 才能折算：
-  ```json
-  "pricing": {"input_per_1m": 0.28, "output_per_1m": 0.42}
-  ```
-  这是当前 episode 使用的固定单价，没有缓存分层价，缓存命中的输入 token 也按
-  `input_per_1m` 计。价格变了改这里。没有 `pricing` 时写 `budget_unenforced` 事件
-  （`reason=no_pricing`）、`run_meta.cost_usd=null`，不会假装已经控住美元预算。
-- planner 用不同模型时可在 `planner.pricing` 单独填单价；未填且模型与 agent 不同时，
-  planner 费用记 `null`，`run_meta.cost_usd` / `eval.cost.total_usd` 也为 `null`，
-  `run_meta.cost_usd_complete=false`，写 `budget_unenforced`（`reason=planner_pricing_missing`），
-  美元预算不强制执行；token 仍完整累计。planner 与 agent 同模型时复用 agent 的 `pricing`。
-- `max_steps` / `max_tool_calls` / `max_tokens` / `max_usd` 任一耗尽都会写
+- 预算与负载统计只使用 token（不计算美元成本）：`max_steps` / `max_tool_calls` / `max_tokens` 任一耗尽都会写
   `budget_exhausted`（带 `reason`），同时记 `error_class=budget`、`eval.status=error`、
   `score=0`；预算耗尽不计入能力失败或成功率。
+- 旧的 `pricing` / `max_usd` 字段仅作历史遗留保留在任务文件里，运行器忽略它们；
+  token 从 provider `usage` 累计，含 planner 请求，并拆成 `plan_tokens` / `exec_tokens`。
 - `task.json` 的 `budget` 是上限，`episode.limits` 只能收紧：同键取较小值，`0`/`null`
   视为“未配置”，实际生效值与来源记在 `run_meta.limits` / `run_meta.limits_sources`。
 - 工具调用前按 manifest 的 `input_schema` 校验必填字段、类型与枚举；不合格的调用返回
@@ -104,10 +89,10 @@ episode 的 `host` 配置；在 AutoDL 上跑时设成 `cloud_vm`，资源字段
 - `stage.mark`：`op=start|end` + `stage`，同一 stage 名 start/end 配对；trace 写
   `stage_start` / `stage_end`，带 `stage_duration_ms`。
 - `gate.request`：人工门，四档 `gate_mode`：
-  - `human`（默认）：真实等待操作者写 `workspace/gates/<gate_id>.json`（`{"decision":"approve|reject|edit", ...}`），`timeout_s` 内没等到就返回 `pending`；trace 写 `human_gate_open` / `human_gate_decision`。
+  - `scripted_user`（默认）：确定性策略决定 `lenient` / `strict` / `random`（或 episode 内自定义 `gate_policy`），按 `approve_if`（`checks` / `stages`）、`delay_ms`、`reject_prob`、`max_revisions` 执行；决策写入 `workspace/gates/<gate_id>.decision.json`。
   - `auto`：立即批准，trace 标 `gate_actor=auto`、`gate_simulated=true`。
-  - `scripted_user`：确定性策略决定 `lenient` / `strict` / `random`（或 episode 内自定义 `gate_policy`），按 `approve_if`（`checks` / `stages`）、`delay_ms`、`reject_prob`、`max_revisions` 执行；决策写入 `workspace/gates/<gate_id>.decision.json`。
   - `llm_user`：用 `gate_llm` 配置的 OpenAI 兼容模型判断，请求/响应落盘 `workspace/gates/<gate_id>.llm.json`（含 `prompt_sha256`、模型、温度、usage）。
+  - `human`：真实等待操作者写 `workspace/gates/<gate_id>.json`（`{"decision":"approve|reject|edit", ...}`），`timeout_s` 内没等到就返回 `pending`；trace 写 `human_gate_open` / `human_gate_decision`。
 
   `scripted_user` / `llm_user` 的 `gate_simulated=true`，其等待是策略等待，不能写成真实人类等待；只有 `human` 的等待才是人类等待。
 
@@ -140,7 +125,8 @@ Penguins + 9 条人工门策略）。以下以 `l1-penguins-001` 为例。
 # 不需要 API key：验证任务合同、阶段、人工门和判分链路
 .venv\Scripts\python.exe -m runner.cli run --episode episodes/l1-penguins-001-scripted.yaml --force
 
-# 真实模型：另开一个终端，在 gate 打开后批准
+# 真实模型：默认 gate_mode=scripted_user 自动给出审批决定
+# 如需真实人工审批，先在 episode 里设 gate_mode: human，再另开终端：
 .venv\Scripts\python.exe -m runner.cli run --episode episodes/l1-penguins-001-deepseek-04.yaml --force
 .venv\Scripts\python.exe scripts\approve_gate.py runs\l1-penguins-001-deepseek-04 ^
     --gate-id pi_review --decision approve --by <operator> --note "checked"
@@ -149,20 +135,18 @@ Penguins + 9 条人工门策略）。以下以 `l1-penguins-001` 为例。
 2026-12-14 用 Penguins 的 5 条 episode 各跑一次（当时是 33 项检查）；随后 `scripted-01`
 在 S1/S5.5 按 37 项检查重跑通过，4 条 deepseek 旧配置未重跑：
 
-| episode | seed | 生效 limits（steps/tools/tokens/USD） | steps / tools / LLM | tokens | cost_usd | 结果 |
-|---|---|---|---|---|---|---|
-| `l1-penguins-001-scripted-01` | 0 | 40/60/1.2M/$0.60 | 17 / 15 / 0 | 0 | null | pass 1.0 |
-| `l1-penguins-001-deepseek-01` | 0 | 80/100/1.2M/$0.60 | 42 / 41 / 36 | 768,843 | $0.224239 | pass 1.0 |
-| `l1-penguins-001-deepseek-02` | 0 | 50/70/500k/$0.35 | 38 / 37 / 34 | 473,208 | $0.140647 | pass 1.0 |
-| `l1-penguins-001-deepseek-03` | 0 | 60/80/800k/$0.50 | 32 / 31 / 25 | 261,929 | $0.082887 | pass 1.0 |
-| `l1-penguins-001-deepseek-04` | 1 | 60/80/800k/$0.50 | 28 / 27 / 19 | 156,110 | $0.052383 | pass 1.0 |
+| episode | seed | 生效 limits（steps/tools/tokens） | steps / tools / LLM | tokens | 结果 |
+|---|---|---|---|---|---|
+| `l1-penguins-001-scripted-01` | 0 | 40/60/1.2M | 17 / 15 / 0 | 0 | pass 1.0 |
+| `l1-penguins-001-deepseek-01` | 0 | 80/100/1.2M | 42 / 41 / 36 | 768,843 | pass 1.0 |
+| `l1-penguins-001-deepseek-02` | 0 | 50/70/500k | 38 / 37 / 34 | 473,208 | pass 1.0 |
+| `l1-penguins-001-deepseek-03` | 0 | 60/80/800k | 32 / 31 / 25 | 261,929 | pass 1.0 |
+| `l1-penguins-001-deepseek-04` | 1 | 60/80/800k | 28 / 27 / 19 | 156,110 | pass 1.0 |
 
 四条 LLM run 都通过 33 项检查，但预算和 seed 不一致，不能当成同协议固定矩阵或
 seed 方差；它们保留为 2026-12-14 的旧配置产物，不重跑。四条的计划均为
-`plan_relation=diverged`。这些 run 的 planner 是 `deepseek-v4-pro`，当时没有单独定价，
-`plan_cost_usd` 按 flash 的 `input_per_1m`/`output_per_1m` 折算，因此这些成本数字
-不能当作 canonical 成本；现在四条 episode 已统一为 80/100/1.2M/$0.60，planner 缺
-`planner.pricing` 时新 run 会标 `cost_usd_complete=false`。
+`plan_relation=diverged`。这些旧 run 发生在美元计费口径下，仅作历史 token 记录；
+当前 episode 已统一为 80/100/1.2M tokens，运行器不再计算或记录美元成本。
 
 人工门策略验证（S5.5）：`l1-penguins-001-gate-{lenient,strict,random}-s{0,1,2}` 共 9 条，全部
 steps=17、tool_calls=15、llm_calls=0；lenient/strict 共 6 条 pass 1.0；random s1 pass 1.0，
@@ -180,8 +164,7 @@ MCP stdio 在 Windows 默认代码页下遇到 `−`（U+2212）会报 `UnicodeE
 - `ToolRuntime.reset()` 从任务初始状态恢复 workspace；`snapshot()` 返回文件数 + 内容摘要（path+size 的 sha256），`run_meta.workspace_start/end` 各记一次。
 - 评测在 workspace 的临时副本上执行：`pytest`/`python` 检查器以副本为 cwd，原 workspace 不参与执行；跑完删除副本，并校验原 workspace 指纹未变（`eval.json` 的 `sandboxed` / `workspace_unchanged`）。
 - `permissions` 可收窄工具操作（例如 `{"fs": {"ops": ["list", "read"]}}`），`side_effect=read` 的工具永远不能写；`require_approval` 的操作需要构造 `ToolRuntime(..., approver=...)`，默认拒绝。
-- `run_meta` 记 `seed`/`seed_sent`/`seed_effective`、`task_hash`、`episode_hash`、`model`、`model_version`、`request_ids`、`tool_versions`、`pricing`、`llm_calls`、`workspace_start/end`、`network_rtt_ms`/`network_rtt_stats`、`git_commit`/`git_commit_source`。`seed` 只作为采样提示发给 provider，`seed_effective=false` 表示不承诺可复现；`model_version` 取响应的 `system_fingerprint` 或 `model`，provider 没给时为 `null`，不猜。
-  费用完整性另记 `budget_enforced`、`planner_pricing`、`cost_usd_complete`、`plan_cost_usd`、`exec_cost_usd`；`cost_usd` 只在 `cost_usd_complete=true` 时给出，否则为 `null`。
+- `run_meta` 记 `seed`/`seed_sent`/`seed_effective`、`task_hash`、`episode_hash`、`model`、`model_version`、`request_ids`、`tool_versions`、`pricing`（历史遗留，不再由运行器写入）、`llm_calls`、`tokens`/`prompt_tokens`/`completion_tokens`、`plan_tokens`/`exec_tokens`、`workspace_start/end`、`network_rtt_ms`/`network_rtt_stats`、`git_commit`/`git_commit_source`。`seed` 只作为采样提示发给 provider，`seed_effective=false` 表示不承诺可复现；`model_version` 取响应的 `system_fingerprint` 或 `model`，provider 没给时为 `null`，不猜。
 - 资源采样是进程级：`cpu_pct` 是“进程 CPU 时间增量 / wall time”（单核百分比，可能 >100）；`rss_mb` 是进程 RSS；`gpu_mem_mb` 优先取进程显存，NVML 不可用时为 `null`，`resource_scope.gpu_mem` 写 `process/device/unavailable`。
 
 ## 产物
@@ -194,7 +177,7 @@ runs/fs-001-scripted-01/
   plan.json         # 计划轨（plan_track=true 的任务必填）
   trace.jsonl       # 唯一事实源：episode_start / plan / llm_call / tool_call / stage_* / human_gate_* / submit / eval
   eval.json         # 判分结果 + stage_summary
-  run_meta.json     # host_id/host_role/env_hash/tools/limits/token/cost/pricing/llm_calls/network_rtt/git_commit/stage_summary/error
+  run_meta.json     # host_id/host_role/env_hash/tools/limits/tokens/plan_tokens/exec_tokens/llm_calls/network_rtt/git_commit/stage_summary/error
 ```
 
 `trace.jsonl` 的 `tool_call` 节点带：`latency_ms`、`bytes_in/out`、`cpu_pct`、`rss_mb`、
@@ -208,12 +191,11 @@ runs/fs-001-scripted-01/
 `gate_decision_file` / `approve_if_ok` / `prompt_sha256` / `llm_model` / `llm_temperature`。
 
 `llm_call` 每个真实 provider 请求一条（plan、每批 `tool_calls`、submit），带 `request_id`、
-`model`、`model_version`、`usage`、`latency_ms`；`cost_usd` 是本次调用的增量，
-`cost_usd_cumulative` 是累计。因此 `Σllm_call.usage.total_tokens == run_meta.tokens`
-（含 planner 请求），`run_meta.llm_calls` 等于请求数；费用完整时
-`round(Σllm_call.cost_usd, 6) == run_meta.cost_usd`，planner 定价缺失时对应
-`cost_usd` 为 `null` 且 `cost_usd_complete=false`。预算拦截前的那次请求也会留节点，
-token 不会漏账。
+`model`、`model_version`、`usage`、`latency_ms`、`phase`（plan/exec）。因此
+`Σllm_call.usage.total_tokens == run_meta.tokens == run_meta.plan_tokens + run_meta.exec_tokens`
+（含 planner 请求），`run_meta.llm_calls` 等于请求数；`eval.token_usage` 记录
+`{plan_tokens, exec_tokens, total_tokens, prompt_tokens, completion_tokens}`。
+预算拦截前的那次请求也会留节点，token 不会漏账。
 
 ## 查看计划 DAG
 

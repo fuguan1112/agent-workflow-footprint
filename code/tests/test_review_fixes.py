@@ -94,7 +94,7 @@ def _events(run_dir: Path) -> list[dict]:
     ]
 
 
-def _planner_class(*, model: str = "planner-model", cost_usd: float = 0.01, usage: dict | None = None):
+def _planner_class(*, model: str = "planner-model", usage: dict | None = None):
     class FakePlanner:
         instances: list = []
 
@@ -120,7 +120,6 @@ def _planner_class(*, model: str = "planner-model", cost_usd: float = 0.01, usag
                 request_id="plan-req",
                 response_model="planner-2026",
                 system_fingerprint="fp-plan",
-                cost_usd=cost_usd,
             )
 
     return FakePlanner
@@ -154,18 +153,15 @@ class _FakeResponse:
         return self._raw
 
 
-class PlannerAccountingTest(_Scratch):
-    def test_planner_tokens_and_explicit_pricing_are_recorded(self):
+class PlannerTokenAccountingTest(_Scratch):
+    def test_planner_tokens_are_separated_from_exec_tokens(self):
         episode, runs = _fixture(
             self.root / "case",
-            pricing={"input_per_1m": 1.0, "output_per_1m": 2.0},
-            planner={
-                "enabled": True, "model": "planner-model",
-                "pricing": {"input_per_1m": 3.0, "output_per_1m": 4.0},
-            },
+            planner={"enabled": True, "model": "planner-model"},
         )
-        FakePlanner = _planner_class(model="planner-model", cost_usd=0.000123)
-        with patch("runner.orchestrator.Planner", FakePlanner):
+        FakePlanner = _planner_class(model="planner-model")
+        with patch("runner.orchestrator.Planner", FakePlanner), \
+             patch("runner.orchestrator.make_agent", return_value=_SubmitAgent()):
             result = run_episode(episode, runs_dir=runs, force=True)
 
         run_dir = Path(result["run_dir"])
@@ -175,106 +171,62 @@ class PlannerAccountingTest(_Scratch):
         plans = [e for e in events if e["type"] == "plan"]
 
         self.assertEqual(result["status"], "submitted")
-        self.assertEqual(meta["tokens"], 30)
-        self.assertEqual(meta["prompt_tokens"], 20)
+        self.assertEqual(meta["tokens"], 1030)
+        self.assertEqual(meta["plan_tokens"], 30)
+        self.assertEqual(meta["exec_tokens"], 1000)
+        self.assertEqual(meta["prompt_tokens"], 1020)
         self.assertEqual(meta["completion_tokens"], 10)
-        self.assertEqual(meta["llm_calls"], 1)
-        self.assertEqual(len(llm_calls), 1)
-        self.assertEqual(llm_calls[0]["phase"], "plan")
-        self.assertEqual(
-            sum(int((e.get("usage") or {}).get("total_tokens", 0)) for e in llm_calls),
-            meta["tokens"],
-        )
-        self.assertEqual(llm_calls[0]["cost_usd"], 0.000123)
-        self.assertEqual(llm_calls[0]["cost_usd_cumulative"], 0.000123)
-        self.assertEqual(plans[0]["cost_usd"], 0.000123)
-        self.assertAlmostEqual(meta["cost_usd"], 0.000123)
-        self.assertAlmostEqual(meta["plan_cost_usd"], 0.000123)
-        self.assertEqual(meta["exec_cost_usd"], 0.0)
-        self.assertTrue(meta["cost_usd_complete"])
-        self.assertEqual(meta["planner_pricing"], {"input_per_1m": 3.0, "output_per_1m": 4.0})
-        self.assertAlmostEqual(result["eval"]["cost"]["plan_usd"], 0.000123)
-        self.assertAlmostEqual(result["eval"]["cost"]["total_usd"], 0.000123)
-        self.assertTrue(result["eval"]["cost"]["complete"])
-        self.assertEqual(
-            FakePlanner.instances[0].kwargs.get("pricing"),
-            {"input_per_1m": 3.0, "output_per_1m": 4.0},
-        )
+        self.assertEqual(meta["llm_calls"], 2)
+        self.assertEqual([e["phase"] for e in llm_calls], ["plan", "exec"])
+        self.assertEqual([e["usage"]["total_tokens"] for e in llm_calls], [30, 1000])
+        self.assertEqual(result["eval"]["token_usage"], {
+            "plan_tokens": 30, "exec_tokens": 1000, "total_tokens": 1030,
+            "prompt_tokens": 1020, "completion_tokens": 10,
+        })
+        self.assertTrue(all("cost_usd" not in e for e in llm_calls))
+        self.assertNotIn("cost_usd", plans[0])
+        self.assertNotIn("cost_usd", meta)
+        self.assertNotIn("pricing", meta)
+        self.assertNotIn("plan_cost_usd", meta)
+        self.assertNotIn("exec_cost_usd", meta)
+        self.assertNotIn("pricing", FakePlanner.instances[0].kwargs)
+        self.assertEqual(FakePlanner.instances[0].kwargs["budget"], meta["limits"])
 
-
-class PlannerPricingIsolationTest(_Scratch):
-    def test_missing_planner_pricing_marks_cost_incomplete_and_skips_usd_limit(self):
+    def test_legacy_usd_budget_and_pricing_are_ignored(self):
         episode, runs = _fixture(
             self.root / "case",
             max_usd=0.5,
             pricing={"input_per_1m": 1.0, "output_per_1m": 0.0},
-            planner={"enabled": True, "model": "planner-model"},
+            planner={
+                "enabled": True, "model": "planner-model",
+                "pricing": {"input_per_1m": 3.0, "output_per_1m": 4.0},
+            },
             agent={"kind": "openai", "model": "agent-model"},
         )
-        FakePlanner = _planner_class(model="planner-model", cost_usd=0.01)
-        with patch("runner.orchestrator.Planner", FakePlanner), \
-             patch("runner.orchestrator.make_agent", return_value=_SubmitAgent()):
-            result = run_episode(episode, runs_dir=runs, force=True)
-
-        run_dir = Path(result["run_dir"])
-        meta = json.loads((run_dir / "run_meta.json").read_text(encoding="utf-8"))
-        events = _events(run_dir)
-        llm_calls = [e for e in events if e["type"] == "llm_call"]
-        plan_llm = [e for e in llm_calls if e["phase"] == "plan"][0]
-        exec_llm = [e for e in llm_calls if e["phase"] == "exec"][0]
-        unenforced = [e for e in events if e["type"] == "budget_unenforced"]
-
-        self.assertEqual(result["status"], "submitted")
-        self.assertIsNone(result["cost_usd"])
-        self.assertIsNone(meta["cost_usd"])
-        self.assertIsNone(meta["planner_pricing"])
-        self.assertIsNone(meta["plan_cost_usd"])
-        self.assertEqual(meta["exec_cost_usd"], 0.001)
-        self.assertFalse(meta["cost_usd_complete"])
-        self.assertFalse(meta["budget_enforced"])
-        self.assertEqual(meta["tokens"], 1030)
-        self.assertEqual(meta["prompt_tokens"], 1020)
-        self.assertEqual(meta["completion_tokens"], 10)
-        self.assertEqual(meta["llm_calls"], 2)
-        self.assertEqual(
-            sum(int((e.get("usage") or {}).get("total_tokens", 0)) for e in llm_calls),
-            1030,
-        )
-        self.assertEqual(result["eval"]["cost"], {
-            "plan_usd": None, "exec_usd": 0.001, "total_usd": None, "complete": False,
-        })
-        self.assertEqual(len(unenforced), 1)
-        self.assertEqual(unenforced[0]["payload"]["reason"], "planner_pricing_missing")
-        self.assertIsNone(plan_llm["cost_usd"])
-        self.assertIsNone(plan_llm["cost_usd_cumulative"])
-        self.assertEqual(exec_llm["cost_usd"], 0.001)
-        self.assertEqual(exec_llm["cost_usd_cumulative"], 0.001)
-        self.assertIsNone(FakePlanner.instances[0].kwargs.get("pricing"))
-
-    def test_same_model_reuses_episode_pricing_for_planner(self):
-        pricing = {"input_per_1m": 1.0, "output_per_1m": 2.0}
-        episode, runs = _fixture(
-            self.root / "case",
-            max_usd=0.5,
-            pricing=pricing,
-            planner={"enabled": True, "model": "agent-model"},
-            agent={"kind": "openai", "model": "agent-model"},
-        )
-        FakePlanner = _planner_class(model="agent-model", cost_usd=0.0005)
+        FakePlanner = _planner_class(model="planner-model")
         with patch("runner.orchestrator.Planner", FakePlanner), \
              patch("runner.orchestrator.make_agent", return_value=_ZeroUsageAgent()):
             result = run_episode(episode, runs_dir=runs, force=True)
 
         meta = json.loads((Path(result["run_dir"]) / "run_meta.json").read_text(encoding="utf-8"))
+        events = _events(Path(result["run_dir"]))
         self.assertEqual(result["status"], "submitted")
-        self.assertEqual(meta["planner_pricing"], pricing)
-        self.assertTrue(meta["cost_usd_complete"])
-        self.assertTrue(meta["budget_enforced"])
-        self.assertAlmostEqual(meta["cost_usd"], 0.0005)
-        self.assertAlmostEqual(meta["plan_cost_usd"], 0.0005)
-        self.assertEqual(meta["exec_cost_usd"], 0.0)
-        self.assertAlmostEqual(result["eval"]["cost"]["total_usd"], 0.0005)
-        self.assertEqual(FakePlanner.instances[0].kwargs.get("pricing"), pricing)
+        self.assertNotIn("max_usd", meta["limits"])
+        self.assertNotIn("max_usd", meta["limits_sources"])
+        self.assertEqual(meta["plan_tokens"], 30)
+        self.assertEqual(meta["exec_tokens"], 0)
+        self.assertEqual(meta["tokens"], 30)
+        self.assertEqual(meta["prompt_tokens"], 20)
+        self.assertEqual(meta["completion_tokens"], 10)
+        self.assertEqual(result["eval"]["token_usage"], {
+            "plan_tokens": 30, "exec_tokens": 0, "total_tokens": 30,
+            "prompt_tokens": 20, "completion_tokens": 10,
+        })
+        self.assertFalse(any(e["type"] == "budget_unenforced" for e in events))
+        self.assertTrue(all("cost_usd" not in e for e in events))
+        self.assertNotIn("cost_usd", meta)
+        self.assertNotIn("pricing", meta)
+        self.assertNotIn("pricing", FakePlanner.instances[0].kwargs)
 
 
 class RetryOnStreamBreakTest(_Scratch):
@@ -389,7 +341,7 @@ class GateBomTest(_Scratch):
         (gates / "g1.json").write_text(
             json.dumps({"decision": "approve", "by": "bom"}), encoding="utf-8-sig",
         )
-        registry = build_registry(workspace, None, ["gate.request"])
+        registry = build_registry(workspace, None, ["gate.request"], gate_options={"mode": "human"})
         try:
             tools = ToolRuntime(workspace, registry=registry)
             result = tools.call("gate.request", {
@@ -455,7 +407,7 @@ class ContractValidationTest(_Scratch):
             with self.assertRaises(ContractError):
                 validate_task(task)
 
-    def test_episode_and_task_pricing_validation(self):
+    def test_legacy_pricing_fields_are_ignored(self):
         episode = {
             "episode_id": "review-01",
             "task": "task.json",
@@ -466,26 +418,19 @@ class ContractValidationTest(_Scratch):
         validate_episode(episode)
 
         episode["pricing"] = {"input_per_1m": -1}
-        with self.assertRaises(ContractError):
-            validate_episode(episode)
-        episode["pricing"] = {"input_per_1m": "cheap"}
-        with self.assertRaises(ContractError):
-            validate_episode(episode)
+        validate_episode(episode)
         episode.pop("pricing")
 
         episode["planner"] = {"enabled": "yes"}
         with self.assertRaises(ContractError):
             validate_episode(episode)
         episode["planner"] = {"enabled": True, "pricing": {"output_per_1m": -0.1}}
-        with self.assertRaises(ContractError):
-            validate_episode(episode)
-        episode["planner"] = {"enabled": True, "pricing": {"output_per_1m": 2.0}}
         validate_episode(episode)
 
         task = _base_task()
         task["planner"] = {"enabled": True, "pricing": {"input_per_1m": -2}}
-        with self.assertRaises(ContractError):
-            validate_task(task)
+        task["budget"]["max_usd"] = 0.5
+        validate_task(task)
 
 
 if __name__ == "__main__":
