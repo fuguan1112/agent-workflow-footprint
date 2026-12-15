@@ -112,8 +112,8 @@ episode 的 `host` 配置；在 AutoDL 上跑时设成 `cloud_vm`，资源字段
 每道 4 阶段 + 1 个人工门。S1–S5.5 已补齐工具池 profile、请求级 trace、0/5/20/40 校准、
 12 组声明差分探针和四档用户模拟器（`runner/user_simulator.py`）；校准产物在
 `runs/_calibration/`，运行脚本为 `scripts/calibrate_tools.py` 与
-`scripts/probe_tool_differential.py`。L1 共 41 条 episode（12 scripted + 4 deepseek
-Penguins + 9 条人工门策略 + 16 条 8 题×{oracle,pool20} pilot）。以下以 `l1-penguins-001` 为例。
+`scripts/probe_tool_differential.py`。L1 共 57 条 episode（12 scripted + 4 deepseek
+Penguins + 9 条人工门策略 + 32 条 8 题×{oracle,pool20}×2 seed pilot）。以下以 `l1-penguins-001` 为例。
 
 任务：复现 Gorman et al. (2014) 的 Palmer Penguins 描述性形态测量，输出
 `analysis/results.json`、`figures/body_mass_by_species_sex.svg` 和六节
@@ -153,7 +153,7 @@ steps=17、tool_calls=15、llm_calls=0；lenient/strict 共 6 条 pass 1.0；ran
 s0/s2 因拒绝后脚本仍按固定顺序 submit 而仅 `gate_approved` 失败（score 0.973，
 `gate_decision=reject`，`rejection_count=1`，rework=0）。
 
-L1 pilot（2026-12-15）：8 题 × {oracle, pool20} = 16 条（`l1-*-pilot-s0-*`），agent `deepseek-flash`、planner `deepseek-chat`（本轮默认 planner 由 v4-pro 改为 deepseek-chat，默认 max_tokens=4096）、`scripted_user` lenient、seed 0。15 条 pass / 1 条 fail：`l1-gapminder-001-pilot-s0-pool20` score 0.9444，只结束 3 个阶段（缺 `stage_end_data_check`）。均值 oracle → pool20：tokens 147,236 → 213,262，steps 23.1 → 25.3，tool_calls 22.1 → 24.3；16 条计划关系均为 diverged。每条 run 均产出 `workflow.json` 与 `load.csv`。
+L1 pilot（2026-12-15）：8 题 × {oracle, pool20} × seed {0,1} = 32 条（`l1-*-pilot-s*-*`），agent `deepseek-flash`、planner `deepseek-chat`（本轮默认 planner 由 v4-pro 改为 deepseek-chat，默认 max_tokens=4096）、`scripted_user` lenient；第二执行模型未加入，为 flash-only。32 条均产出 `eval.json`/`run_meta.json`/`workflow.json`/`load.csv`，结果 24 pass / 2 fail / 6 error：seed 0 为 15 pass / 1 fail，seed 1 为 9 pass / 1 fail / 6 error；6 条 error 为 3 条流式断连（IncompleteRead）与 3 条 `budget_exhausted`（iris seed 1 两条、gapminder seed 1 pool20）。2 条 fail：gapminder s0 pool20（score 0.9444，缺 `stage_end_data_check`）与 wine s1 oracle（修改只读源文件，score 0.8333，5 项 `file_sha256` 与 `gate_approved` 失败）。成功 run 条件均值 oracle → pool20：tokens 120,055 → 172,761，steps 21.5 → 23.1，tool_calls 20.5 → 22.1，goodput 4.16 → 2.60 通过/百万 token；32 条中 31 条计划关系 diverged、1 条 not_applicable。矩阵脚本为 `scripts/run_s6_matrix.py`（`--generate-only` / `--seed` / `--task` / `--force` / `--status`）。
 
 历史运行还暴露过两个失败模式：模型写超大脚本时，单次 completion 的 2048 token
 上限会把 tool call 参数截断成 `{"_raw": ...}`（已用 `agent.max_tokens=8192` 缓解）；
@@ -227,6 +227,15 @@ runs/fs-001-scripted-01/
 `derived.stage_spans`，门等待单独成节点且 gate.request 工具节点 `active_ms` 扣除等待，
 避免关键路径双算。
 
+## 分析报告与 S9
+
+```powershell
+.venv\Scripts\python.exe scripts\pilot_report.py
+.venv\Scripts\python.exe scripts\s9_go_nogo.py
+```
+
+`pilot_report.py` 扫描 `runs/l1-*-pilot-s*-*`，写 `runs/analysis/pilot_report.json` / `.md` 与 4 张 SVG（计划 vs 执行、阶段瀑布+门等待、返工/偏离、阶段与请求负载）；`s9_go_nogo.py` 读取该报告、最新校准与差分探针报告，按五条判据写 `runs/analysis/s9_go_nogo.json` / `.md`。当前决策为 `no_go_for_expansion_pending_checks`：`simulated_user_credibility` 因未跑 S6.5 为 `not_checked`，`tool_utilization` 因 pool20 干扰工具调用 9/426 = 2.11% 低于 5% 为 `pass_with_warning`；S6 验收项“无 budget_exhausted”未满足。
+
 ## 目录
 
 ```text
@@ -234,7 +243,7 @@ code/
   runner/           # 编排器 / agent / tools / observe / eval
   tasks/            # 任务合同 + 初始 workspace（L0 三族 38 题 + 复杂任务试点）
   episodes/         # 运行配置（scripted / deepseek）+ 脚本化动作
-  tests/            # 冒烟、mocked OpenAI、工具、策略、服务生命周期、远端、阶段/人工门、S1–S5.5、workflow 导出（192 条）
+  tests/            # 冒烟、mocked OpenAI、工具、策略、服务生命周期、远端、阶段/人工门、S1–S5.5、workflow 导出、S6/S7/S9（202 条）
   scripts/          # 按任务族验收、审计、DAG 查看
   .vscode/          # 解释器与编码设置
   requirements.txt

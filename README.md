@@ -5,7 +5,7 @@
 **Record not only what an LLM agent answered, but how it planned, what it executed, and what each node cost in time and space.**
 
 [![Python](https://img.shields.io/badge/python-3.12-blue.svg)](https://www.python.org/)
-[![Tests](https://img.shields.io/badge/tests-192%20passed-brightgreen.svg)](#quick-start)
+[![Tests](https://img.shields.io/badge/tests-202%20passed-brightgreen.svg)](#quick-start)
 [![Tasks](https://img.shields.io/badge/tasks-38-9cf.svg)](#task-families)
 [![Milestone](https://img.shields.io/badge/milestone-B1%20accepted-informational.svg)](#results)
 
@@ -46,7 +46,7 @@ measurement and remote-tool calls work:
 
 - 38 formal tasks: 31 code repair, 4 customer tickets, 3 data reconciliation;
   plus one `fs-001` smoke task.
-- 89 episode configs (48 base + 41 L1: 12 scripted + 4 deepseek Penguins + 9 human-gate policies + 16 pilot runs of 8 tasks × {oracle, pool20}) and
+- 105 episode configs (48 base + 57 L1: 12 scripted + 4 deepseek Penguins + 9 human-gate policies + 32 pilot runs of 8 tasks × {oracle, pool20} × 2 seeds) and
   40 canonical `eval.json` files (one per formal task, plus two smoke runs).
 - Tool forms across files, SQLite, Git, pytest, MCP and an HTTP ticket service.
 - Already in place: plan track, execution trace, node-level footprint,
@@ -54,9 +54,10 @@ measurement and remote-tool calls work:
   and remote RTT statistics.
 - The L1 complex-task pilot now has 8 tasks: 4 empirical-analysis tasks
   (penguins/iris/wine/gapminder; four stages and one human gate) and 4 SWE
-  tasks (three stages); there are 41 L1 episode configs (12 scripted + 4 deepseek
-  Penguins + 9 human-gate policies + 16 pilot). The 16 pilot runs use 8 tasks ×
-  {oracle, pool20}, seed 0, `deepseek-flash` agent and `deepseek-chat` planner;
+  tasks (three stages); there are 57 L1 episode configs (12 scripted + 4 deepseek
+  Penguins + 9 human-gate policies + 32 pilot). The 32 pilot runs use 8 tasks ×
+  {oracle, pool20} × seed {0, 1}, `deepseek-flash` agent and `deepseek-chat` planner
+  (24 pass / 2 fail / 6 error, see Results);
   every run also exports `workflow.json` and `load.csv`. The four older-protocol Penguins LLM runs
   passed 33 checks (1.0); `scripted-01` was rerun and passed 37 checks. S1–S5.5
   cover the tool profile, request-level trace, 0/5/20/40 calibration, 12
@@ -142,7 +143,7 @@ Run one episode:
 .venv/Scripts/python.exe -m runner.cli run --episode episodes/customer-tickets-001-deepseek-02.yaml --force
 ```
 
-Run the test suite (192 tests):
+Run the test suite (202 tests):
 
 ```bash
 .venv/Scripts/python.exe -m unittest discover -s tests -v
@@ -283,6 +284,40 @@ but closed only three stages, missing `stage_end data_check`
 - All 16 runs produced `workflow.json` and `load.csv`; `load.csv` rows equal
   workflow nodes. These are descriptive single-seed, single-model, n=8 numbers.
 
+### S6 matrix (flash-only 32 runs), S7 report and S9 Go/No-Go (2026-12-15)
+
+S6 ran 8 tasks × {oracle, pool20} × seed {0, 1} = 32 runs (agent `deepseek-flash`,
+planner `deepseek-chat`, `scripted_user` lenient); no second execution model was
+added, so this round is flash-only. All 32 runs produced `eval.json`,
+`run_meta.json`, `workflow.json` and `load.csv`, with 24 pass / 2 fail / 6 error
+(oracle and pool20 each had 12 pass / 1 fail / 3 error). The six errors are three
+stream disconnects (`IncompleteRead`) and three `budget_exhausted` runs (both
+`l1-iris-001` seed 1 runs and `l1-gapminder-001` seed 1 pool20); the two fails are
+`l1-gapminder-001-pilot-s0-pool20` (missing `stage_end_data_check`) and
+`l1-wine-001-pilot-s1-oracle` (modified read-only source files: five `file_sha256`
+checks and `gate_approved` failed). Errors and fails are reported separately and
+excluded from success rates.
+
+- By seed: seed 0 = 15 pass / 1 fail; seed 1 = 9 pass / 1 fail / 6 error; seed-1
+  pool20 errors mostly followed gate rejections and rework.
+- Conditional means on successful runs, oracle → pool20: tokens 120,055 → 172,761;
+  steps 21.5 → 23.1; tool calls 20.5 → 22.1; LLM calls 15.08 → 17.08; goodput
+  (passes per million tokens) 4.16 → 2.60.
+- Of 26 valid runs, 25 show non-trivial deviation (96.15%); 31/32 runs are
+  `plan_relation=diverged` and one is `not_applicable` (the penguins seed-1 oracle
+  whose planner disconnected). Rework falls into 5 classes and 43 events, with
+  the top 3 covering 88.37%; simulated gate waits are non-zero in 14/32 runs
+  (682 ms total) and are `scripted_user` simulated waits, not human waits.
+- S7 generated `code/runs/analysis/pilot_report.json/.md` and four SVG figures
+  with `scripts/pilot_report.py`; S9 generated `code/runs/analysis/s9_go_nogo.json/.md`
+  with `scripts/s9_go_nogo.py` and decided `no_go_for_expansion_pending_checks`:
+  `workflow_signal`, `calibration_signal` and `capability_load_separation` pass;
+  `tool_utilization` warns (pool20 distractor calls 9/426 = 2.11%, below 5%);
+  `simulated_user_credibility` is not checked (S6.5 was skipped, no human sample);
+  the S6 acceptance item “no budget_exhausted” is unmet. S6.5 (human-gate
+  calibration) and S8 (GPU replay) were skipped by user scope; fix measurement
+  before expanding task families.
+
 ## Reproducibility rules
 
 - `null` means "not measured" (for example GPU memory without NVML, or a cloud
@@ -322,7 +357,7 @@ but closed only three stages, missing `stage_end data_check`
   experiments → writing → revision → submission), run one end-to-end episode
   first, then split it into staged task families. This needs long budgets,
   checkpoints, human approval and GPU/cloud resource accounting.
-- **B2 base expansion** — grow data-reconciliation and customer-tickets to 30–50
+- **B2 base expansion (after S9 passes)** — grow data-reconciliation and customer-tickets to 30–50
   tasks (code repair already has 31), add checker rules, failure injection and
   parallel runs; add second and third models and multiple seeds.
 - **Measurement gaps** — FLOPs/GPU compute, disk I/O, network bytes, multi-day

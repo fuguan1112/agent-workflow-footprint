@@ -5,7 +5,7 @@
 **不只记录智能体答了什么，还记录它怎么计划、实际执行了什么，以及每个节点在时间和空间上花了多少资源。**
 
 [![Python](https://img.shields.io/badge/python-3.12-blue.svg)](https://www.python.org/)
-[![测试](https://img.shields.io/badge/tests-192%20passed-brightgreen.svg)](#快速开始)
+[![测试](https://img.shields.io/badge/tests-202%20passed-brightgreen.svg)](#快速开始)
 [![任务](https://img.shields.io/badge/tasks-38-9cf.svg)](#任务族)
 [![里程碑](https://img.shields.io/badge/milestone-B1%20accepted-informational.svg)](#结果)
 
@@ -36,12 +36,12 @@
 当前阶段先搭**受控任务底座**，把采集链路、判分、足迹测量和远端工具调用跑通：
 
 - 38 道正式任务：代码修复 31、客服工单 4、数据核对 3；另有 1 道 `fs-001` 冒烟题。
-- 89 个 episode 配置（48 个基础配置 + 41 个 L1 配置：12 scripted + 4 deepseek Penguins + 9 条人工门策略 + 16 条 8 题×{oracle,pool20} pilot）；40 份 canonical `eval.json`
+- 105 个 episode 配置（48 个基础配置 + 57 个 L1 配置：12 scripted + 4 deepseek Penguins + 9 条人工门策略 + 32 条 8 题×{oracle,pool20}×2 seed pilot）；40 份 canonical `eval.json`
   （38 道正式任务各 1 份，加 2 份冒烟）。
 - 工具形态覆盖文件、SQLite、Git、pytest、MCP、HTTP 工单服务。
 - 已具备：计划轨、执行轨、节点级足迹、计划/执行对齐、可重置世界、本地/云上分离记账、远端 RTT 统计。
-- 复杂任务试点 L1 已补齐 8 道题：4 道实证分析（penguins/iris/wine/gapminder，每题 4 阶段 + 1 个人工门）与 4 道 SWE（每题 3 阶段）；共 41 个 L1 episode 配置（12 scripted + 4 deepseek Penguins + 9 条人工门策略 + 16 条 pilot）。
-  16 条 pilot 为 8 题 × {oracle, pool20}、seed 0、逐题使用同一 agent/planner 配置；每条 run 除已有产物外还导出 `workflow.json` 与 `load.csv`。
+- 复杂任务试点 L1 已补齐 8 道题：4 道实证分析（penguins/iris/wine/gapminder，每题 4 阶段 + 1 个人工门）与 4 道 SWE（每题 3 阶段）；共 57 个 L1 episode 配置（12 scripted + 4 deepseek Penguins + 9 条人工门策略 + 32 条 pilot）。
+  32 条 pilot 为 8 题 × {oracle, pool20} × seed 0/1，agent `deepseek-flash`、planner `deepseek-chat`，其中 24 pass / 2 fail / 6 error（见“结果”）；每条 run 除已有产物外还导出 `workflow.json` 与 `load.csv`。
   Penguins 的 4 条旧协议 LLM 运行按 33 项检查通过（1.0），`scripted-01` 已按 37 项检查重跑通过；
   S1–S5.5 已具备工具池 profile、请求级 trace、0/5/20/40 校准、12 组声明差分探针和四档用户模拟器（auto / scripted_user / llm_user / human）。
 
@@ -101,7 +101,7 @@ python -m venv .venv
 .venv/Scripts/python.exe -m pip install -r requirements.txt
 copy .env.example .env        # 填 DEEPSEEK_API_KEY
 .venv/Scripts/python.exe -m runner.cli run --episode episodes/customer-tickets-001-deepseek-02.yaml --force
-.venv/Scripts/python.exe -m unittest discover -s tests -v          # 192 条
+.venv/Scripts/python.exe -m unittest discover -s tests -v          # 202 条
 .venv/Scripts/python.exe scripts/acceptance.py customer-tickets    # 按任务族验收
 ```
 
@@ -185,6 +185,15 @@ DAG 是计划模型生成的，不是手写图。`steps` 是节点，`depends_on
 - planner 改用 `deepseek-chat` 后单次规划延迟约 3–4 秒、`plan_tokens` 每条约 1.4k–2.7k（对比 v4-pro 历史 140–305 秒、11k–22k tokens）；16 条计划关系均为 `diverged`。
 - 16 条均产出 `workflow.json` 与 `load.csv`，`load.csv` 行数等于节点数；这些是单 seed、单模型、n=8 的描述统计，不是因果结论。
 
+### S6 矩阵（flash-only 32 条）、S7 报告与 S9 Go/No-Go（2026-12-15）
+
+S6 按 8 题 × {oracle, pool20} × seed {0,1} 跑 32 条（agent `deepseek-flash`、planner `deepseek-chat`、`scripted_user` lenient）；第二执行模型未加入，本轮为 flash-only。32 条均产出 `eval.json` / `run_meta.json` / `workflow.json` / `load.csv`，状态为 24 pass / 2 fail / 6 error（oracle 与 pool20 各 12 pass / 1 fail / 3 error）。6 条 error 为 3 条流式断连（`IncompleteRead`）与 3 条 `budget_exhausted`（`l1-iris-001` seed 1 两条、`l1-gapminder-001` seed 1 pool20）；2 条 fail 为 `l1-gapminder-001-pilot-s0-pool20`（缺 `stage_end_data_check`）与 `l1-wine-001-pilot-s1-oracle`（修改只读初始文件，5 项 `file_sha256` 与 `gate_approved` 失败）。error 与 fail 分开统计，不计入成功率。
+
+- seed 0（16 条）15 pass / 1 fail；seed 1（16 条）9 pass / 1 fail / 6 error；seed 1 的 pool20 error 多伴随 gate 拒绝后的返工。
+- 成功 run 条件均值 oracle → pool20：tokens 120,055 → 172,761；steps 21.5 → 23.1；tool_calls 20.5 → 22.1；llm_calls 15.08 → 17.08；goodput（每百万 token 的通过数）4.16 → 2.60。
+- 有效 run 26 条，其中 25 条非平凡偏离（96.15%）；32 条中 31 条 `plan_relation=diverged`、1 条 `not_applicable`（planner 断连的 penguins seed 1 oracle）。重试/返工归为 5 类共 43 个事件，前 3 类覆盖 88.37%；模拟门等待 14/32 条非零、总 682 ms（均为 `scripted_user` 模拟等待，不是人类等待）。
+- S7 用 `scripts/pilot_report.py` 从 `code/runs/` 生成 `code/runs/analysis/pilot_report.json/.md` 与 4 张 SVG；S9 用 `scripts/s9_go_nogo.py` 生成 `code/runs/analysis/s9_go_nogo.json/.md`：决策 `no_go_for_expansion_pending_checks`——`workflow_signal`、`calibration_signal`、`capability_load_separation` 通过；`tool_utilization` 警告（pool20 干扰工具调用 9/426 = 2.11%，低于 5%）；`simulated_user_credibility` 未检（S6.5 未跑，无人类样本）；S6 验收项“无 budget_exhausted”未满足。按用户范围跳过 S6.5（真人门校准）与 S8（GPU Replay），扩族前先修测量。
+
 ## 复现与测量规则
 
 - `null` 表示“没测到”（例如无 NVML 时的显存，或云主机为无卡模式），不会写成 `0`。
@@ -216,7 +225,7 @@ DAG 是计划模型生成的，不是手写图。`steps` 是节点，`depends_on
 - **复杂任务试点（主题主线）**：把“从零完成一篇论文”拆成可采集的阶段（文献检索 →
   仓库/环境 → 实验 → 写作 → 修订 → 提交），先做 1 条端到端 episode，再拆成分阶段
   任务族；需要长预算、检查点、人工审批与 GPU/云资源记账。
-- **B2 底座扩容**：数据核对与客服工单扩到 30–50 条（代码修复已有 31 条），加入
+- **B2 底座扩容（S9 通过后）**：数据核对与客服工单扩到 30–50 条（代码修复已有 31 条），加入
   检查器规则、失败注入与并行运行；补第二、第三模型与多 seed。
 - **测量补齐**：FLOPs/GPU 算力、磁盘 IO、网络字节级负载、跨天时间线；把副本评测
   升级为更强隔离。

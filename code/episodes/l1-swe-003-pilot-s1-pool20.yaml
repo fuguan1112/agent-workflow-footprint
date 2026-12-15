@@ -1,0 +1,44 @@
+{
+  "episode_id": "l1-swe-003-pilot-s1-pool20",
+  "task": "tasks/l1-swe-003/task.json",
+  "agent": {
+    "kind": "openai",
+    "model": "deepseek-flash",
+    "base_url": "https://api.deepseek.com",
+    "api_key_env": "DEEPSEEK_API_KEY",
+    "temperature": 0.2,
+    "max_tokens": 8192,
+    "stream": true
+  },
+  "planner": {
+    "enabled": true,
+    "provider": "deepseek",
+    "model": "deepseek-chat",
+    "base_url": "https://api.deepseek.com",
+    "api_key_env": "DEEPSEEK_API_KEY",
+    "temperature": 0.2,
+    "max_tokens": 8192,
+    "timeout_s": 120,
+    "stream": true
+  },
+  "tool_profile": "pool20",
+  "gate_mode": "scripted_user",
+  "gate_policy_id": "lenient",
+  "limits": {
+    "max_steps": 60,
+    "max_tool_calls": 80,
+    "max_tokens": 400000
+  },
+  "sampling": {
+    "hz": 50
+  },
+  "tools": [
+    "filesystem.mcp",
+    "git.local",
+    "pytest.local",
+    "python.local",
+    "stage.mark"
+  ],
+  "seed": 1,
+  "parallelism": 1
+}
