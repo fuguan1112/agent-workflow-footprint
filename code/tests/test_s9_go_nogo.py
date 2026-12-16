@@ -133,7 +133,7 @@ class S9RunTest(unittest.TestCase):
         self.assertEqual(s9.main(args), 0)
         second = (out / "s9_go_nogo.json").read_text(encoding="utf-8")
         self.assertEqual(first, second)
-        self.assertIn("S9 Go/No-Go checks", (out / "s9_go_nogo.md").read_text(encoding="utf-8"))
+        self.assertIn("S9 Go/No-Go 检查", (out / "s9_go_nogo.md").read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

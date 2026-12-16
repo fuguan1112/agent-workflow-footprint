@@ -63,7 +63,7 @@ class CalibrationSummaryTest(unittest.TestCase):
         finally:
             path.unlink(missing_ok=True)
         ET.fromstring(text)
-        for label in ("Prompt tokens per request", "Cached prompt tokens", "First-token TTFT"):
+        for label in ("每次请求的提示 token 数", "缓存命中的提示 token 数", "首 token 延迟（TTFT）"):
             self.assertIn(label, text)
 
 

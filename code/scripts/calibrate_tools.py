@@ -129,7 +129,7 @@ def _panel(
         cold_vals.append(float(values[0]) if values and values[0] is not None else 0.0)
         rest = [float(v) for v in values[1:] if v is not None]
         warm_vals.append(sum(rest) / len(rest) if rest else 0.0)
-    series = [("cold", "#1f4e79", cold_vals), ("warm", "#c55a11", warm_vals)]
+    series = [("首次", "#1f4e79", cold_vals), ("后续均值", "#c55a11", warm_vals)]
     ymax = max([1.0] + [v for _, _, vals in series for v in vals])
     ymax *= 1.18
     lines: list[str] = []
@@ -158,8 +158,8 @@ def _panel(
     lx = x0 + 4
     ly = top + 12
     for idx, (name, color, _vals) in enumerate(series):
-        lines.append(f'<rect x="{lx + idx * 48}" y="{ly - 8}" width="9" height="9" fill="{color}"/>')
-        lines.append(f'<text x="{lx + idx * 48 + 13}" y="{ly}" font-size="10" fill="#333">{name}</text>')
+        lines.append(f'<rect x="{lx + idx * 72}" y="{ly - 8}" width="9" height="9" fill="{color}"/>')
+        lines.append(f'<text x="{lx + idx * 72 + 13}" y="{ly}" font-size="10" fill="#333">{_esc(name)}</text>')
     lines.append(f'<text x="{x0 + plot_w}" y="{top - 18}" font-size="10" text-anchor="end" fill="#666">{_esc(unit)}</text>')
     return lines
 
@@ -170,13 +170,13 @@ def render_calibration_svg(report: dict[str, Any], out_path: str | Path) -> Path
     lines = [
         f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="0 0 {width} {height}">',
         '<rect width="100%" height="100%" fill="#ffffff"/>',
-        f'<text x="24" y="28" font-size="17" font-weight="bold" fill="#111">Tool schema calibration — model {_esc(report.get("model"))}</text>',
-        f'<text x="{width - 24}" y="28" font-size="11" text-anchor="end" fill="#666">cold = first call; warm = mean of later calls</text>',
+        f'<text x="24" y="28" font-size="17" font-weight="bold" fill="#111">工具 schema 校准 — 模型 {_esc(report.get("model"))}</text>',
+        f'<text x="{width - 24}" y="28" font-size="11" text-anchor="end" fill="#666">首次 = 第一次调用；后续均值 = 后续调用均值</text>',
     ]
     specs = [
-        ("Prompt tokens per request", "prompt_tokens", "tokens"),
-        ("Cached prompt tokens", "cached_tokens", "tokens"),
-        ("First-token TTFT", "ttft_ms", "ms"),
+        ("每次请求的提示 token 数", "prompt_tokens", "token"),
+        ("缓存命中的提示 token 数", "cached_tokens", "token"),
+        ("首 token 延迟（TTFT）", "ttft_ms", "毫秒"),
     ]
     if rows:
         for idx, (title, key, unit) in enumerate(specs):
@@ -184,10 +184,10 @@ def render_calibration_svg(report: dict[str, Any], out_path: str | Path) -> Path
             lines.extend(_panel(title, rows, key, x0, 86, 270, 190, unit))
         ratio = (report.get("summary") or {}).get("size_40_to_0_prompt_tokens_ratio")
         lines.append(
-            f'<text x="24" y="{height - 18}" font-size="11" fill="#444">40-tool / 0-tool prompt-token ratio: {_esc(ratio)} · warm cache hit: {_esc((report.get("summary") or {}).get("warm_cache_hit_all"))}</text>'
+            f'<text x="24" y="{height - 18}" font-size="11" fill="#444">40 工具 / 0 工具提示 token 比：{_esc(ratio)} · warm 缓存命中：{_esc((report.get("summary") or {}).get("warm_cache_hit_all"))}</text>'
         )
     else:
-        lines.append(f'<text x="24" y="100" font-size="13" fill="#666">no calibration rows</text>')
+        lines.append(f'<text x="24" y="100" font-size="13" fill="#666">无校准数据</text>')
     lines.append("</svg>")
     path = Path(out_path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -209,7 +209,7 @@ def main() -> int:
     load_dotenv(ROOT / ".env")
 
     if not os.environ.get(args.api_key_env):
-        print(f"missing API key: {args.api_key_env}")
+        print(f"缺少 API key：{args.api_key_env}")
         return 2
 
     root = Path(__file__).resolve().parents[1]
@@ -304,8 +304,8 @@ def main() -> int:
     out.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
     svg = Path(args.svg) if args.svg else out.with_suffix(".svg")
     render_calibration_svg(report, svg)
-    print(f"wrote {out}")
-    print(f"wrote {svg}")
+    print(f"已写出 {out}")
+    print(f"已写出 {svg}")
     return 0
 
 

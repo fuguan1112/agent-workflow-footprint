@@ -74,7 +74,7 @@ def main() -> int:
             "matches": dirty_state == clean_state,
         }
         results.append(row)
-        print(task_id, "PASS" if row["matches"] else "FAIL", dirty_state, clean_state)
+        print(task_id, "通过" if row["matches"] else "失败", dirty_state, clean_state)
     report = {
         "source": str(AUDIT),
         "task_count": len(results),
@@ -82,7 +82,7 @@ def main() -> int:
         "tasks": results,
     }
     REPORT.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    print("ALL MATCH", report["all_match"])
+    print("全部一致", report["all_match"])
     return 0 if report["all_match"] else 1
 
 

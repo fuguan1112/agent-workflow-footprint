@@ -34,7 +34,7 @@ def load_workflow(path: Path) -> dict[str, Any]:
         except json.JSONDecodeError:
             pass
     if not (path / "trace.jsonl").exists():
-        raise FileNotFoundError(f"{path} has neither workflow.json nor trace.jsonl")
+        raise FileNotFoundError(f"{path} 既没有 workflow.json 也没有 trace.jsonl")
     return build_workflow(path)
 
 
@@ -53,13 +53,13 @@ def _node_label(node: dict[str, Any]) -> str:
     if node.get("tool"):
         parts.append(str(node["tool"]))
     if node.get("stage"):
-        parts.append(f"stage={node['stage']}")
+        parts.append(f"阶段={node['stage']}")
     if node.get("wait_ms") is not None:
-        parts.append(f"wait={_fmt(node.get('wait_ms'))}ms")
+        parts.append(f"等待={_fmt(node.get('wait_ms'))}ms")
     elif node.get("duration_ms") is not None:
         parts.append(f"{_fmt(node.get('duration_ms'))}ms")
     if node.get("gate_decision"):
-        parts.append(f"gate={node['gate_decision']}")
+        parts.append(f"门={node['gate_decision']}")
     return " · ".join(parts)
 
 
@@ -67,28 +67,28 @@ def render_text(workflow: dict[str, Any]) -> str:
     summary = workflow.get("summary") or {}
     derived = workflow.get("derived") or {}
     lines = [
-        f"workflow: {summary.get('episode_id')}  task={summary.get('task_id')}",
+        f"工作流：{summary.get('episode_id')}  任务={summary.get('task_id')}",
         (
-            f"status={summary.get('status')} eval={summary.get('eval_status')} "
-            f"score={summary.get('score')} plan_relation={summary.get('plan_relation')} "
-            f"joint_outcome={summary.get('joint_outcome')}"
+            f"状态={summary.get('status')} 评估={summary.get('eval_status')} "
+            f"分数={summary.get('score')} 计划关系={summary.get('plan_relation')} "
+            f"联合结果={summary.get('joint_outcome')}"
         ),
         (
-            f"nodes={summary.get('node_count')} edges={summary.get('edge_count')} "
-            f"depth={_fmt(derived.get('depth'), 0)} width={_fmt(derived.get('max_width'), 0)} "
-            f"cycle={derived.get('has_cycle')} "
-            f"critical={_fmt((derived.get('critical_path') or {}).get('duration_ms'))}ms "
-            f"wait={_fmt(derived.get('gate_wait_ms_total'))}ms "
-            f"wait_ratio={_fmt(derived.get('gate_wait_ratio'))}"
+            f"节点={summary.get('node_count')} 边={summary.get('edge_count')} "
+            f"深度={_fmt(derived.get('depth'), 0)} 宽度={_fmt(derived.get('max_width'), 0)} "
+            f"有环={derived.get('has_cycle')} "
+            f"关键路径={_fmt((derived.get('critical_path') or {}).get('duration_ms'))}ms "
+            f"等待={_fmt(derived.get('gate_wait_ms_total'))}ms "
+            f"等待占比={_fmt(derived.get('gate_wait_ratio'))}"
         ),
         (
-            f"steps={summary.get('steps')} tool_calls={summary.get('tool_calls')} "
-            f"llm_calls={summary.get('llm_calls')} tokens={summary.get('tokens')} "
-            f"tokens(plan={summary.get('plan_tokens')}, exec={summary.get('exec_tokens')})"
+            f"步数={summary.get('steps')} 工具调用={summary.get('tool_calls')} "
+            f"LLM 调用={summary.get('llm_calls')} tokens={summary.get('tokens')} "
+            f"tokens（计划={summary.get('plan_tokens')}，执行={summary.get('exec_tokens')}）"
         ),
         "",
-        "NODES",
-        f"{'seq':>4}  {'kind':<10} {'id':<8} {'stage':<12} {'tool/model':<24} {'status':<10} {'dur_ms':>10} {'tokens':>9} {'wait_ms':>10}",
+        "节点",
+        f"{'序号':>4}  {'类型':<10} {'节点':<8} {'阶段':<12} {'工具/模型':<24} {'状态':<10} {'耗时ms':>10} {'tokens':>9} {'等待ms':>10}",
     ]
     for node in workflow.get("nodes") or []:
         tool_or_model = node.get("tool") or node.get("model") or "-"
@@ -100,12 +100,12 @@ def render_text(workflow: dict[str, Any]) -> str:
             f"{_fmt(node.get('duration_ms')):>10} {_fmt(tokens, 0):>9} "
             f"{_fmt(node.get('wait_ms')):>10}"
         )
-    lines.extend(["", "EDGES"])
+    lines.extend(["", "边"])
     for edge in workflow.get("edges") or []:
         lines.append(f"{edge.get('from')} --{edge.get('type')}--> {edge.get('to')}")
     plan = workflow.get("plan") or {}
     if plan.get("present"):
-        lines.extend(["", f"PLAN ({plan.get('step_count')} steps, source={plan.get('source')})"])
+        lines.extend(["", f"计划（{plan.get('step_count')} 步，来源={plan.get('source')}）"])
         for step in plan.get("steps") or []:
             lines.append(
                 f"  {step.get('id')}: {step.get('action')} "
@@ -113,15 +113,15 @@ def render_text(workflow: dict[str, Any]) -> str:
             )
     stages = derived.get("stage_spans") or []
     if stages:
-        lines.extend(["", "STAGES"])
+        lines.extend(["", "阶段"])
         for span in stages:
             lines.append(
                 f"  {span.get('stage')}: {_fmt(span.get('duration_ms'))}ms "
-                f"seq={span.get('start_seq')}..{span.get('end_seq')} status={span.get('status')}"
+                f"序号={span.get('start_seq')}..{span.get('end_seq')} 状态={span.get('status')}"
             )
     warnings = workflow.get("warnings") or []
     if warnings:
-        lines.extend(["", "WARNINGS"] + [f"  {warning}" for warning in warnings])
+        lines.extend(["", "警告"] + [f"  {warning}" for warning in warnings])
     return "\n".join(lines)
 
 
@@ -164,7 +164,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         workflow = load_workflow(Path(args.path))
     except (FileNotFoundError, json.JSONDecodeError) as exc:
-        print(f"error: {exc}", file=sys.stderr)
+        print(f"错误：{exc}", file=sys.stderr)
         return 1
     if args.format == "json":
         print(json.dumps(workflow, ensure_ascii=False, indent=2))

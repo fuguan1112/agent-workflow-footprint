@@ -30,6 +30,40 @@ OUTPUT_DIR = RUNS_ROOT / "analysis"
 DEFAULT_PATTERN = "l1-*-pilot-s*-*"
 MATRIX_RE = re.compile(r"^(?P<task>l1-.+)-pilot-s(?P<seed>\d+)-(?P<profile>oracle|pool20)$")
 STAGE_ORDER = ["plan", "data_check", "analysis", "figure", "report", "unassigned"]
+KIND_LABELS = {
+    "plan": "计划",
+    "llm_call": "模型调用",
+    "tool_call": "工具调用",
+    "gate_wait": "门等待",
+    "submit": "提交",
+    "error": "错误",
+}
+STAGE_LABELS = {
+    "plan": "计划",
+    "data_check": "数据检查",
+    "analysis": "分析",
+    "figure": "图表",
+    "report": "报告",
+    "verify": "验证",
+    "fix": "修复",
+    "survey": "调研",
+    "unassigned": "未归属",
+}
+REWORK_LABELS = {
+    "repeated_validation": "重复校验",
+    "gate_rejection": "门拒绝",
+    "repeated_execution": "重复执行",
+    "tool_error": "工具错误",
+    "repeated_read": "重复读取",
+    "repeated_tool_call": "重复工具调用",
+    "stage_reopen": "阶段重开",
+    "plan_parse_retry": "计划解析重试",
+}
+
+
+def _zh_label(mapping: dict[str, str], value: Any) -> str:
+    key = str(value)
+    return mapping.get(key, key)
 
 
 def utc_now() -> str:
@@ -399,13 +433,13 @@ def build_report(details: list[dict[str, Any]], runs_root: Path = RUNS_ROOT, pat
     rep_reason = None
     if representative_run_id:
         rep_detail = next((d for d in details if d["row"]["run_id"] == representative_run_id), None)
-        rep_reason = f"explicit --representative {representative_run_id}"
+        rep_reason = f"显式指定 --representative {representative_run_id}"
     if rep_detail is None:
         passed_llm = [d for d in details if d["row"]["status"] == "pass" and d["row"].get("llm_calls")]
         pool = passed_llm or [d for d in details if d["row"]["status"] == "pass"] or details
         if pool:
             rep_detail = max(pool, key=lambda d: (int(d["row"]["tokens"] or 0), d["row"]["run_id"]))
-            rep_reason = "highest-token passing LLM run (deterministic tie-break: run_id)"
+            rep_reason = "通过的 LLM 运行中 token 用量最高者（确定性并列规则：run_id）"
     rep: dict[str, Any] = {}
     if rep_detail is not None:
         workflow = rep_detail["workflow"]
@@ -537,10 +571,10 @@ def build_report(details: list[dict[str, Any]], runs_root: Path = RUNS_ROOT, pat
             "representative_run_id": rep.get("run_id"),
             "representative_selection_reason": rep.get("selection_reason"),
             "definitions": {
-                "valid_run": "status in {pass, fail}; error runs are excluded",
-                "goodput_success_per_million_tokens": "pass count / (all runs tokens / 1e6) for the profile",
-                "conditional_tokens": "tokens mean/median over status=pass runs only",
-                "error_vs_fail": "fail = task verdict failed; error = run failed before task verdict (separate bucket)",
+                "valid_run": "status 属于 {pass, fail}；error 运行不计入",
+                "goodput_success_per_million_tokens": "该 profile 的 pass 数 /（全部运行 tokens / 1e6）",
+                "conditional_tokens": "仅对 status=pass 的运行计算 tokens 均值/中位数",
+                "error_vs_fail": "fail = 任务判定未通过；error = 运行在任务判定前失败（单独分桶）",
             },
         },
         "rows": rows,
@@ -627,7 +661,7 @@ def _svg_legend(x: float, y: float, items: list[tuple[str, str]]) -> str:
     for label, color in items:
         parts.append(_svg_rect(cursor, y - 9, 12, 12, color, rx=2))
         parts.append(_svg_text(cursor + 17, y, label, size=11, fill="#52606d"))
-        cursor += 30 + 7 * len(label)
+        cursor += 30 + sum(12 if ord(ch) > 127 else 7 for ch in label)
     return "".join(parts)
 
 
@@ -638,12 +672,12 @@ def render_plan_execution_svg(report: dict[str, Any]) -> str:
     plan_nodes = rep.get("plan_nodes") or []
     plan_edges = rep.get("plan_edges") or []
     exec_nodes = rep.get("exec_nodes") or []
-    title = "Figure 1. Representative run %s: planned DAG vs executed workflow" % (rep.get("run_id") or "none")
-    subtitle = "Selection: %s. Plan nodes are layered by dependency depth; executed nodes are ordered by trace seq." % (rep.get("selection_reason") or "n/a")
+    title = "图 1. 代表性运行 %s：计划 DAG 与执行工作流" % (rep.get("run_id") or "无")
+    subtitle = "选择依据：%s。计划节点按依赖深度分层；执行节点按 trace seq 排序。" % (rep.get("selection_reason") or "无")
     parts = [_svg_text(margin, 28, title, size=16, weight="bold"), _svg_text(margin, 47, subtitle, size=11, fill="#52606d")]
     y_cursor = 72
     if not plan_nodes:
-        parts.append(_svg_text(margin, y_cursor + 20, "No plan nodes recorded for this run (scripted or plan-less).", size=12, fill="#52606d"))
+        parts.append(_svg_text(margin, y_cursor + 20, "该运行未记录计划节点（scripted 或无计划）。", size=12, fill="#52606d"))
         y_cursor += 50
     else:
         by_depth: dict[int, list[dict[str, Any]]] = defaultdict(list)
@@ -674,18 +708,18 @@ def render_plan_execution_svg(report: dict[str, Any]) -> str:
             parts.append(_svg_rect(x, y, box_w, box_h, "#f7fafc", "#4a5568", rx=4))
             label = str(node.get("label") or node_id)[:22]
             parts.append(_svg_text(x + 6, y + 18, label, size=10, fill="#1f2933"))
-        parts.append(_svg_text(margin, y_cursor + 8, "Plan DAG (%d nodes, %d edges)" % (len(plan_nodes), len(plan_edges)), size=12, weight="bold", fill="#2d3748"))
+        parts.append(_svg_text(margin, y_cursor + 8, "计划 DAG（%d 个节点，%d 条边）" % (len(plan_nodes), len(plan_edges)), size=12, weight="bold", fill="#2d3748"))
         legend_y = y_cursor + plan_h - 4
-        parts.append(_svg_text(margin, legend_y + 12, "Plan layout: depth %d columns; nodes are labeled by planned tool/action." % (max_depth + 1), size=10, fill="#7b8794"))
+        parts.append(_svg_text(margin, legend_y + 12, "计划布局：深度 %d 列；节点标签为计划中的工具/动作。" % (max_depth + 1), size=10, fill="#7b8794"))
         y_cursor += plan_h + 18
     parts.append(_svg_line(margin, y_cursor, width - margin, y_cursor, stroke="#e4e7eb"))
     y_cursor += 26
     if not exec_nodes:
-        parts.append(_svg_text(margin, y_cursor + 20, "No executed nodes recorded.", size=12, fill="#52606d"))
+        parts.append(_svg_text(margin, y_cursor + 20, "未记录执行节点。", size=12, fill="#52606d"))
         y_cursor += 50
     else:
-        parts.append(_svg_text(margin, y_cursor, "Executed workflow (%d nodes, ordered by seq)" % len(exec_nodes), size=12, weight="bold", fill="#2d3748"))
-        parts.extend(_svg_legend(margin + 300, y_cursor, [("plan", KIND_COLORS["plan"]), ("llm_call", KIND_COLORS["llm_call"]), ("tool_call", KIND_COLORS["tool_call"]), ("gate_wait", KIND_COLORS["gate_wait"]), ("submit", KIND_COLORS["submit"])]))
+        parts.append(_svg_text(margin, y_cursor, "执行工作流（%d 个节点，按 seq 排序）" % len(exec_nodes), size=12, weight="bold", fill="#2d3748"))
+        parts.extend(_svg_legend(margin + 300, y_cursor, [(KIND_LABELS[k], KIND_COLORS[k]) for k in ("plan", "llm_call", "tool_call", "gate_wait", "submit")]))
         y_cursor += 18
         cols = 8
         box_w = 120
@@ -732,15 +766,15 @@ def render_plan_execution_svg(report: dict[str, Any]) -> str:
 def render_stage_waterfall_svg(report: dict[str, Any]) -> str:
     width = 1120
     margin = 50
-    parts = [_svg_text(margin, 28, "Figure 2. Stage waterfall and simulated gate wait share", size=16, weight="bold")]
-    parts.append(_svg_text(margin, 47, "Representative run stages use recorded span durations; profile bars use mean per-run durations. Gate waits are simulated (scripted_user), not human waits.", size=10, fill="#52606d"))
+    parts = [_svg_text(margin, 28, "图 2. 阶段瀑布图与模拟门等待占比", size=16, weight="bold")]
+    parts.append(_svg_text(margin, 47, "代表性运行的阶段使用记录的跨度时长；profile 条形为每次运行的平均时长。门等待为模拟等待（scripted_user），不是人类等待。", size=10, fill="#52606d"))
     rep = report.get("representative") or {}
     spans = rep.get("stage_spans") or []
     y_cursor = 78
-    parts.append(_svg_text(margin, y_cursor, "Representative run: %s" % (rep.get("run_id") or "none"), size=12, weight="bold"))
+    parts.append(_svg_text(margin, y_cursor, "代表性运行：%s" % (rep.get("run_id") or "无"), size=12, weight="bold"))
     y_cursor += 16
     if not spans:
-        parts.append(_svg_text(margin, y_cursor + 14, "No closed stage spans recorded.", size=11, fill="#52606d"))
+        parts.append(_svg_text(margin, y_cursor + 14, "未记录已闭合的阶段跨度。", size=11, fill="#52606d"))
         y_cursor += 40
     else:
         total = sum(float(s.get("duration_ms") or 0) for s in spans)
@@ -753,17 +787,17 @@ def render_stage_waterfall_svg(report: dict[str, Any]) -> str:
             x = bar_x + (cursor_ms / total * bar_w if total else 0)
             w = (dur / total * bar_w) if total else 0
             color = STAGE_COLORS.get(stage, "#7b8794")
-            parts.append(_svg_text(margin, y_cursor + 16, stage, size=11))
+            parts.append(_svg_text(margin, y_cursor + 16, _zh_label(STAGE_LABELS, stage), size=11))
             parts.append(_svg_rect(x, y_cursor, max(w, 1), 22, color, rx=2))
             if w > 62:
                 parts.append(_svg_text(x + w / 2, y_cursor + 15, "%.1fs" % (dur / 1000.0), size=10, fill="#ffffff", anchor="middle"))
             cursor_ms += dur
             y_cursor += 30
-        parts.append(_svg_text(bar_x + bar_w, y_cursor + 14, "total %.1fs" % (total / 1000.0), size=10, fill="#52606d", anchor="end"))
+        parts.append(_svg_text(bar_x + bar_w, y_cursor + 14, "合计 %.1fs" % (total / 1000.0), size=10, fill="#52606d", anchor="end"))
         y_cursor += 26
     parts.append(_svg_line(margin, y_cursor, width - margin, y_cursor, stroke="#e4e7eb"))
     y_cursor += 28
-    parts.append(_svg_text(margin, y_cursor, "Mean stage duration per tool profile (includes simulated gate wait as a separate segment)", size=12, weight="bold"))
+    parts.append(_svg_text(margin, y_cursor, "各工具 profile 的平均阶段时长（含作为独立段的模拟门等待）", size=12, weight="bold"))
     y_cursor += 22
     profiles = sorted((report.get("summary") or {}).get("by_profile", {}))
     rows_by_profile: dict[str, list[dict[str, Any]]] = defaultdict(list)
@@ -792,28 +826,28 @@ def render_stage_waterfall_svg(report: dict[str, Any]) -> str:
         max_total = max(max_total, total_mean)
         profile_data.append((profile, stage_stats, wait_mean, total_mean, [row["run_id"] for row in rows]))
     if not profile_data or max_total <= 0:
-        parts.append(_svg_text(margin, y_cursor + 16, "No duration data available.", size=11, fill="#52606d"))
+        parts.append(_svg_text(margin, y_cursor + 16, "无可用时长数据。", size=11, fill="#52606d"))
         y_cursor += 40
     else:
         for idx, (profile, stage_stats, wait_mean, total_mean, run_ids) in enumerate(profile_data):
             y = y_cursor + idx * 46
             parts.append(_svg_text(margin, y + 20, profile, size=12, weight="bold"))
-            parts.append(_svg_text(margin, y + 35, "%d runs" % len(run_ids), size=9, fill="#7b8794"))
+            parts.append(_svg_text(margin, y + 35, "%d 次运行" % len(run_ids), size=9, fill="#7b8794"))
             x = bar_x
             for stage in sorted(stage_stats, key=_stage_sort_key):
                 dur, _ = stage_stats[stage]
                 w = dur / max_total * bar_w
                 parts.append(_svg_rect(x, y, max(w, 1), 24, STAGE_COLORS.get(stage, "#7b8794"), rx=2))
                 if w > 54:
-                    parts.append(_svg_text(x + w / 2, y + 16, stage, size=9, fill="#ffffff", anchor="middle"))
+                    parts.append(_svg_text(x + w / 2, y + 16, _zh_label(STAGE_LABELS, stage), size=9, fill="#ffffff", anchor="middle"))
                 x += w
             w_wait = wait_mean / max_total * bar_w
             if w_wait > 0:
                 parts.append(_svg_rect(x, y, max(w_wait, 1.5), 24, "#dd6b20", rx=2))
             label_x = bar_x + bar_w + 8
-            parts.append(_svg_text(label_x, y + 16, "%.1fs (wait %.2fs)" % (total_mean / 1000.0, wait_mean / 1000.0), size=10, fill="#52606d"))
+            parts.append(_svg_text(label_x, y + 16, "%.1fs（等待 %.2fs）" % (total_mean / 1000.0, wait_mean / 1000.0), size=10, fill="#52606d"))
         y_cursor += len(profile_data) * 46 + 8
-        parts.append(_svg_text(margin, y_cursor + 10, "Traceability: run_ids per stage are in pilot_report.json -> rows[].stage_rows and load.by_stage; bar means aggregate listed runs.", size=9, fill="#7b8794"))
+        parts.append(_svg_text(margin, y_cursor + 10, "可追溯性：各阶段 run_ids 位于 pilot_report.json -> rows[].stage_rows 与 load.by_stage；条形均值为所列运行聚合。", size=9, fill="#7b8794"))
         y_cursor += 26
     return _svg_doc(width, int(max(360, y_cursor + 30)), "".join(parts))
 
@@ -822,17 +856,17 @@ def render_rework_deviation_svg(report: dict[str, Any]) -> str:
     width = 1120
     margin = 50
     summary = report.get("summary") or {}
-    parts = [_svg_text(margin, 28, "Figure 3. Rework classification and plan-execution deviation", size=16, weight="bold")]
-    parts.append(_svg_text(margin, 47, "Rework reasons are heuristic evidence buckets computed from trace events; deviation thresholds are plan_coverage < 0.8 or depth_ratio > 1.5 or order_violations > 0.", size=10, fill="#52606d"))
+    parts = [_svg_text(margin, 28, "图 3. 返工分类与计划—执行偏离", size=16, weight="bold")]
+    parts.append(_svg_text(margin, 47, "返工原因是基于 trace 事件计算的启发式证据桶；偏离阈值为 plan_coverage < 0.8 或 depth_ratio > 1.5 或 order_violations > 0。", size=10, fill="#52606d"))
     y_cursor = 78
     reasons = summary.get("rework_reason_counts") or {}
-    parts.append(_svg_text(margin, y_cursor, "Rework reasons (%d classes, %d events, top-3 coverage %s)" % (summary.get("rework_classes", 0), summary.get("rework_total", 0), summary.get("rework_top3_coverage")), size=12, weight="bold"))
+    parts.append(_svg_text(margin, y_cursor, "返工原因（%d 类，%d 个事件，前三类覆盖率 %s）" % (summary.get("rework_classes", 0), summary.get("rework_total", 0), summary.get("rework_top3_coverage")), size=12, weight="bold"))
     y_cursor += 18
     reason_events: dict[str, list[str]] = defaultdict(list)
     for event in report.get("rework_events") or []:
         reason_events[str(event.get("reason"))].append(str(event.get("run_id")))
     if not reasons:
-        parts.append(_svg_text(margin, y_cursor + 14, "No rework events recorded.", size=11, fill="#52606d"))
+        parts.append(_svg_text(margin, y_cursor + 14, "未记录返工事件。", size=11, fill="#52606d"))
         y_cursor += 40
     else:
         max_count = max(reasons.values())
@@ -840,15 +874,15 @@ def render_rework_deviation_svg(report: dict[str, Any]) -> str:
         bar_w = width - bar_x - margin - 150
         for idx, (reason, count) in enumerate(reasons.items()):
             y = y_cursor + idx * 26
-            parts.append(_svg_text(margin, y + 15, reason, size=11))
+            parts.append(_svg_text(margin, y + 15, _zh_label(REWORK_LABELS, reason), size=11))
             w = count / max_count * bar_w
             parts.append(_svg_rect(bar_x, y, max(w, 1), 18, "#c53030", rx=2, opacity=0.85))
             run_set = sorted(set(reason_events.get(reason, [])))
-            parts.append(_svg_text(bar_x + w + 6, y + 14, "%d events / %d runs" % (count, len(run_set)), size=10, fill="#52606d"))
+            parts.append(_svg_text(bar_x + w + 6, y + 14, "%d 个事件 / %d 次运行" % (count, len(run_set)), size=10, fill="#52606d"))
         y_cursor += len(reasons) * 26 + 14
     parts.append(_svg_line(margin, y_cursor, width - margin, y_cursor, stroke="#e4e7eb"))
     y_cursor += 24
-    parts.append(_svg_text(margin, y_cursor, "Plan coverage vs depth ratio per run (points labeled with run suffix; color = profile; hollow = non-pass)", size=12, weight="bold"))
+    parts.append(_svg_text(margin, y_cursor, "每次运行的 plan_coverage 与 depth_ratio（点为 run 后缀；颜色=profile；空心=非 pass）", size=12, weight="bold"))
     y_cursor += 20
     deviation = report.get("deviation") or []
     points = [d for d in deviation if d.get("plan_coverage") is not None and d.get("depth_ratio") is not None]
@@ -885,15 +919,15 @@ def render_rework_deviation_svg(report: dict[str, Any]) -> str:
             label = str(d.get("run_id"))
             short = label.replace("l1-", "", 1).replace("-pilot-", " ")
             parts.append(_svg_text(x + 7, y - 5, short[:34], size=8, fill="#4a5568"))
-        parts.append(_svg_text(left + chart_w / 2, top + chart_h + 34, "plan_coverage (fraction of plan nodes matched in execution)", size=10, fill="#52606d", anchor="middle"))
+        parts.append(_svg_text(left + chart_w / 2, top + chart_h + 34, "plan_coverage（执行中匹配到的计划节点比例）", size=10, fill="#52606d", anchor="middle"))
         parts.append(_svg_text(margin, top + 12, "depth_ratio", size=10, fill="#52606d"))
         y_cursor = top + chart_h + 54
     else:
-        parts.append(_svg_text(margin, y_cursor + 16, "No deviation metrics available.", size=11, fill="#52606d"))
+        parts.append(_svg_text(margin, y_cursor + 16, "无可用偏离指标。", size=11, fill="#52606d"))
         y_cursor += 40
     parts.append(_svg_line(margin, y_cursor, width - margin, y_cursor, stroke="#e4e7eb"))
     y_cursor += 24
-    parts.append(_svg_text(margin, y_cursor, "Per-run deviation trajectory: plan coverage and unplanned execution nodes", size=12, weight="bold"))
+    parts.append(_svg_text(margin, y_cursor, "逐运行偏离轨迹：计划覆盖率与未计划执行节点", size=12, weight="bold"))
     y_cursor += 18
     if deviation:
         row_h = 18
@@ -910,13 +944,13 @@ def render_rework_deviation_svg(report: dict[str, Any]) -> str:
             parts.append(_svg_rect(bar_x, y + 1, max(cov * bar_w, 0), 7, "#3182ce", rx=1))
             extra = int(d.get("unplanned_tool_calls") or 0)
             parts.append(_svg_rect(bar_x, y + 9, min(max(extra * 12.0, 0), bar_w - max(cov * bar_w, 0)), 5, "#dd6b20", rx=1))
-            parts.append(_svg_text(bar_x + bar_w + 6, y + 11, "cov %.2f | extra %d | dep %.1f | ord %d" % (cov, extra, float(d.get("depth_ratio") or 0), int(d.get("order_violations") or 0)), size=8, fill="#52606d"))
-        parts.append(_svg_legend(margin, y_cursor + len(shown) * row_h + 18, [("plan_coverage (blue)", "#3182ce"), ("unplanned calls (orange, 12px each)", "#dd6b20")]))
+            parts.append(_svg_text(bar_x + bar_w + 6, y + 11, "覆盖 %.2f | 额外 %d | 深度 %.1f | 乱序 %d" % (cov, extra, float(d.get("depth_ratio") or 0), int(d.get("order_violations") or 0)), size=8, fill="#52606d"))
+        parts.append(_svg_legend(margin, y_cursor + len(shown) * row_h + 18, [("plan_coverage（蓝色）", "#3182ce"), ("未计划调用（橙色，每项 12px）", "#dd6b20")]))
         y_cursor += len(shown) * row_h + 42
-        parts.append(_svg_text(margin, y_cursor, "Only first 40 runs drawn if more exist; complete run-level rows are in pilot_report.json -> deviation.", size=9, fill="#7b8794"))
+        parts.append(_svg_text(margin, y_cursor, "若超过 40 次运行仅绘制前 40 次；完整逐运行记录在 pilot_report.json -> deviation。", size=9, fill="#7b8794"))
         y_cursor += 20
     else:
-        parts.append(_svg_text(margin, y_cursor + 14, "No runs available.", size=11, fill="#52606d"))
+        parts.append(_svg_text(margin, y_cursor + 14, "无可用运行。", size=11, fill="#52606d"))
         y_cursor += 30
     return _svg_doc(width, int(max(420, y_cursor + 30)), "".join(parts))
 
@@ -924,15 +958,15 @@ def render_rework_deviation_svg(report: dict[str, Any]) -> str:
 def render_load_svg(report: dict[str, Any]) -> str:
     width = 1120
     margin = 50
-    parts = [_svg_text(margin, 28, "Figure 4. Token, TTFT and cache load by stage and request profile", size=16, weight="bold")]
-    parts.append(_svg_text(margin, 47, "Means over runs per tool profile (error runs included in stage/request aggregation when recorded; conditional token means are in the report table). All values originate from trace usage fields.", size=10, fill="#52606d"))
+    parts = [_svg_text(margin, 28, "图 4. 按阶段与请求 profile 的 token、TTFT 与缓存负载", size=16, weight="bold")]
+    parts.append(_svg_text(margin, 47, "按工具 profile 对运行求均值（记录存在的 error 运行也纳入阶段/请求聚合；条件 token 均值见报告表格）。所有数值来自 trace usage 字段。", size=10, fill="#52606d"))
     profiles = sorted((report.get("load") or {}).get("by_stage", {}))
     palette = PROFILE_COLORS
     panels = [
-        ("Stage: mean total tokens per run", "stage", "mean_total_tokens", "tokens"),
-        ("Stage: mean TTFT (ms)", "stage", "mean_ttft_ms", "ms"),
-        ("Request: mean cache hit ratio", "request", "mean_cache_hit_ratio", "ratio"),
-        ("Request: mean TTFT (ms)", "request", "mean_ttft_ms", "ms"),
+        ("阶段：每次运行平均总 token", "stage", "mean_total_tokens", "tokens"),
+        ("阶段：平均 TTFT（ms）", "stage", "mean_ttft_ms", "ms"),
+        ("请求：平均缓存命中率", "request", "mean_cache_hit_ratio", "ratio"),
+        ("请求：平均 TTFT（ms）", "request", "mean_ttft_ms", "ms"),
     ]
     panel_w = 500
     panel_h = 260
@@ -967,7 +1001,7 @@ def render_load_svg(report: dict[str, Any]) -> str:
                 if v is not None:
                     vals[(profile, item.get(x_field))] = v
         if not categories or not vals:
-            parts.append(_svg_text(x0 + 70, y0 + 100, "No data for this panel.", size=11, fill="#52606d"))
+            parts.append(_svg_text(x0 + 70, y0 + 100, "该面板无数据。", size=11, fill="#52606d"))
             continue
         max_val = max(vals.values()) or 1.0
         group_w = chart_w / len(categories)
@@ -980,7 +1014,7 @@ def render_load_svg(report: dict[str, Any]) -> str:
             parts.append(_svg_text(chart_x - 6, y + 4, label, size=9, fill="#7b8794", anchor="end"))
         for c_idx, cat in enumerate(categories):
             gx = chart_x + c_idx * group_w
-            short = str(cat)
+            short = _zh_label(STAGE_LABELS, cat) if x_field == "stage" else str(cat)
             if len(short) > 9 and x_field == "stage":
                 short = short[:8]
             parts.append(_svg_text(gx + group_w / 2, chart_y + chart_h + 16, short, size=9, fill="#52606d", anchor="middle"))
@@ -999,7 +1033,7 @@ def render_load_svg(report: dict[str, Any]) -> str:
 
 def _fmt_num(value: Any, digits: int = 2) -> str:
     if value is None:
-        return "n/a"
+        return "无"
     if isinstance(value, bool):
         return str(value)
     try:
@@ -1010,21 +1044,21 @@ def _fmt_num(value: Any, digits: int = 2) -> str:
 
 def render_markdown(report: dict[str, Any]) -> str:
     summary = report.get("summary") or {}
-    lines = ["# L1 pilot report", ""]
-    lines.append("Runs pattern: `%s`; total runs: %s." % (report.get("pattern"), summary.get("total_runs")))
+    lines = ["# L1 试点报告", ""]
+    lines.append("运行匹配模式：`%s`；运行总数：%s。" % (report.get("pattern"), summary.get("total_runs")))
     lines.append("")
-    lines.append("This report is generated by `code/scripts/pilot_report.py` from recorded runs only. Every aggregate is traceable to the listed run_ids in `pilot_report.json`.")
+    lines.append("本报告由 `code/scripts/pilot_report.py` 仅根据已记录的运行生成。每个聚合值都可在 `pilot_report.json` 中追溯到列出的 run_ids。")
     lines.append("")
-    lines.append("## Status (error and fail kept separate)")
+    lines.append("## 状态（error 与 fail 分开统计）")
     lines.append("")
-    lines.append("| status | runs |")
+    lines.append("| 状态 | 运行数 |")
     lines.append("| --- | ---: |")
     for status, count in (summary.get("by_status") or {}).items():
         lines.append("| %s | %s |" % (status, count))
     lines.append("")
-    lines.append("## Tool profile matrix")
+    lines.append("## 工具 profile 矩阵")
     lines.append("")
-    lines.append("| profile | runs | pass | fail | error | pass_rate_all | pass_rate_valid | tokens_total | tokens_mean_success | goodput_success_per_1M | steps_mean_success | tool_calls_mean_success | llm_calls_mean_success |")
+    lines.append("| profile | 运行数 | pass | fail | error | 总通过率 | 有效运行通过率 | tokens 总量 | 成功运行平均 tokens | 每百万 token 成功 goodput | 成功运行平均步数 | 成功运行平均工具调用数 | 成功运行平均 LLM 调用数 |")
     lines.append("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
     for profile, data in (summary.get("by_profile") or {}).items():
         lines.append("| %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s |" % (
@@ -1035,18 +1069,18 @@ def render_markdown(report: dict[str, Any]) -> str:
             _fmt_num(data.get("steps_mean_success"), 2), _fmt_num(data.get("tool_calls_mean_success"), 2),
             _fmt_num(data.get("llm_calls_mean_success"), 2)))
     lines.append("")
-    lines.append("Definitions: `valid` = status pass/fail (error excluded); conditional token means use status=pass runs only; goodput = pass count per 1M tokens over all runs of that profile.")
+    lines.append("口径：`有效运行` = status 为 pass/fail（不含 error）；条件 token 均值仅统计 status=pass 的运行；goodput = 该 profile 全部运行的每百万 token 对应的 pass 数。")
     lines.append("")
-    lines.append("## Workflow deviation")
+    lines.append("## 工作流偏离")
     lines.append("")
     dev = summary.get("deviation") or {}
-    lines.append("- valid runs: %s" % dev.get("valid_runs"))
-    lines.append("- nontrivial diverged runs: %s (%s)" % (dev.get("nontrivial_diverged_runs"), _fmt_num(dev.get("nontrivial_diverged_ratio"), 4)))
-    lines.append("- plan_relation counts: %s" % json.dumps(dev.get("plan_relation_counts") or {}, ensure_ascii=False, sort_keys=True))
+    lines.append("- 有效运行数：%s" % dev.get("valid_runs"))
+    lines.append("- 非平凡偏离运行数：%s（%s）" % (dev.get("nontrivial_diverged_runs"), _fmt_num(dev.get("nontrivial_diverged_ratio"), 4)))
+    lines.append("- plan_relation 计数：%s" % json.dumps(dev.get("plan_relation_counts") or {}, ensure_ascii=False, sort_keys=True))
     lines.append("")
-    lines.append("### Per-run deviation")
+    lines.append("### 逐运行偏离")
     lines.append("")
-    lines.append("| run_id | profile | seed | status | plan_relation | plan_coverage | depth_ratio | order_violations | unplanned_tool_calls | unmatched_plan_steps | plan_nodes | exec_nodes |")
+    lines.append("| run_id | profile | seed | 状态 | plan_relation | plan_coverage | depth_ratio | order_violations | 未计划工具调用数 | 未匹配计划步骤数 | 计划节点数 | 执行节点数 |")
     lines.append("| --- | --- | ---: | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
     for row in report.get("deviation") or []:
         lines.append("| %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s |" % (
@@ -1054,20 +1088,20 @@ def render_markdown(report: dict[str, Any]) -> str:
             _fmt_num(row.get("plan_coverage"), 3), _fmt_num(row.get("depth_ratio"), 3), row.get("order_violations"),
             row.get("unplanned_tool_calls"), row.get("unmatched_plan_steps"), row.get("plan_nodes"), row.get("exec_nodes")))
     lines.append("")
-    lines.append("## Rework classification (heuristic trace buckets)")
+    lines.append("## 返工分类（启发式 trace 分桶）")
     lines.append("")
-    lines.append("Classes: %s; events: %s; top-3 coverage: %s." % (summary.get("rework_classes"), summary.get("rework_total"), _fmt_num(summary.get("rework_top3_coverage"), 4)))
+    lines.append("类别数：%s；事件数：%s；前三类覆盖率：%s。" % (summary.get("rework_classes"), summary.get("rework_total"), _fmt_num(summary.get("rework_top3_coverage"), 4)))
     lines.append("")
-    lines.append("| reason | events |")
+    lines.append("| 原因 | 事件数 |")
     lines.append("| --- | ---: |")
     for reason, count in (summary.get("rework_reason_counts") or {}).items():
-        lines.append("| %s | %s |" % (reason, count))
+        lines.append("| %s（%s） | %s |" % (_zh_label(REWORK_LABELS, reason), reason, count))
     lines.append("")
-    lines.append("Event-level evidence (run_id, seq, tool, etc.) is in `pilot_report.json -> rework_events`.")
+    lines.append("事件级证据（run_id、seq、tool 等）见 `pilot_report.json -> rework_events`。")
     lines.append("")
-    lines.append("## Tool utilization (from executed tool_call nodes)")
+    lines.append("## 工具利用率（来自已执行的 tool_call 节点）")
     lines.append("")
-    lines.append("| profile | runs | tool_calls | distractor_calls | distractor_ratio | invalid_calls | invalid_ratio | tools_count_mean |")
+    lines.append("| profile | 运行数 | 工具调用数 | 干扰工具调用数 | 干扰调用占比 | 无效调用数 | 无效调用占比 | 平均工具数 |")
     lines.append("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
     for profile, data in (summary.get("tool_profile_stats") or {}).items():
         lines.append("| %s | %s | %s | %s | %s | %s | %s | %s |" % (
@@ -1075,35 +1109,35 @@ def render_markdown(report: dict[str, Any]) -> str:
             _fmt_num(data.get("distractor_call_ratio"), 4), data.get("invalid_tool_calls"),
             _fmt_num(data.get("invalid_call_ratio"), 4), _fmt_num(data.get("tools_count_mean"), 2)))
     lines.append("")
-    lines.append("## Simulated gate summary")
+    lines.append("## 模拟门摘要")
     lines.append("")
     gate = summary.get("gate") or {}
-    lines.append("- scripted_user runs: %s" % gate.get("scripted_user_runs"))
-    lines.append("- runs with nonzero simulated wait: %s" % gate.get("nonzero_wait_runs"))
-    lines.append("- mean gate wait: %s ms; total: %s ms" % (_fmt_num(gate.get("gate_wait_ms_mean"), 3), _fmt_num(gate.get("gate_wait_ms_total"), 3)))
-    lines.append("- gate_simulated runs: %s (these waits are simulated, not human waits)" % gate.get("gate_simulated_runs"))
+    lines.append("- scripted_user 运行数：%s" % gate.get("scripted_user_runs"))
+    lines.append("- 模拟等待非零的运行数：%s" % gate.get("nonzero_wait_runs"))
+    lines.append("- 平均门等待：%s ms；总计：%s ms" % (_fmt_num(gate.get("gate_wait_ms_mean"), 3), _fmt_num(gate.get("gate_wait_ms_total"), 3)))
+    lines.append("- gate_simulated 运行数：%s（这些等待为模拟等待，不是人类等待）" % gate.get("gate_simulated_runs"))
     lines.append("")
-    lines.append("## Representative run and figures")
+    lines.append("## 代表性运行与图表")
     lines.append("")
     rep = report.get("representative") or {}
-    lines.append("- representative: `%s` (%s)" % (rep.get("run_id"), rep.get("selection_reason")))
-    lines.append("- `fig1_plan_vs_execution.svg`: planned DAG vs executed nodes")
-    lines.append("- `fig2_stage_waterfall.svg`: stage duration waterfall and simulated gate wait")
-    lines.append("- `fig3_rework_deviation.svg`: rework buckets and per-run deviation")
-    lines.append("- `fig4_load_profile.svg`: token, TTFT and cache load by stage/request/profile")
+    lines.append("- 代表性运行：`%s`（%s）" % (rep.get("run_id"), rep.get("selection_reason")))
+    lines.append("- `fig1_plan_vs_execution.svg`：计划 DAG 与执行节点")
+    lines.append("- `fig2_stage_waterfall.svg`：阶段时长瀑布图与模拟门等待")
+    lines.append("- `fig3_rework_deviation.svg`：返工分桶与逐运行偏离")
+    lines.append("- `fig4_load_profile.svg`：按阶段/请求/profile 的 token、TTFT 与缓存负载")
     lines.append("")
-    lines.append("## Stage load (mean per run, by profile)")
+    lines.append("## 阶段负载（按 profile 的每次运行均值）")
     lines.append("")
-    lines.append("| profile | stage | runs | mean_total_tokens | mean_ttft_ms | mean_duration_ms | cached_share |")
+    lines.append("| profile | 阶段 | 运行数 | 平均总 tokens | 平均 TTFT（ms） | 平均时长（ms） | 缓存占比 |")
     lines.append("| --- | --- | ---: | ---: | ---: | ---: | ---: |")
     for profile, items in (report.get("load") or {}).get("by_stage", {}).items():
         for item in items:
             lines.append("| %s | %s | %s | %s | %s | %s | %s |" % (
-                profile, item.get("stage"), item.get("n_runs"), _fmt_num(item.get("mean_total_tokens"), 1),
+                profile, _zh_label(STAGE_LABELS, item.get("stage")), item.get("n_runs"), _fmt_num(item.get("mean_total_tokens"), 1),
                 _fmt_num(item.get("mean_ttft_ms"), 2), _fmt_num(item.get("mean_duration_ms"), 1),
                 _fmt_num(item.get("cached_share"), 4)))
     lines.append("")
-    lines.append("Full run rows, request rows and per-stage run_ids are in `pilot_report.json`.")
+    lines.append("完整运行行、请求行与逐阶段 run_ids 见 `pilot_report.json`。")
     lines.append("")
     return "\n".join(lines)
 
@@ -1142,7 +1176,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.json:
         print(json.dumps(report.get("summary") or {}, ensure_ascii=False, indent=2))
     else:
-        print("wrote %s runs to %s" % (len(report.get("rows") or []), output_dir))
+        print("已写出 %s 次运行到 %s" % (len(report.get("rows") or []), output_dir))
         for key, path in paths.items():
             print("%s: %s" % (key, path))
     return 0 if report.get("rows") else 1

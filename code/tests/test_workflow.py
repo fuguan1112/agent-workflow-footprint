@@ -224,7 +224,7 @@ class ShowWorkflowTests(unittest.TestCase):
             write_trace(tmp, scripted_events())
             workflow = show_workflow.load_workflow(tmp)
             text = show_workflow.render_text(workflow)
-            self.assertIn("NODES", text)
+            self.assertIn("节点", text)
             self.assertIn("plan-1", text)
             self.assertIn("gate_wait", text)
             self.assertIn("n6 --gate_wait--> g6", text)
@@ -252,7 +252,7 @@ class ShowWorkflowTests(unittest.TestCase):
             with contextlib.redirect_stderr(buffer):
                 code = show_workflow.main([str(tmp)])
         self.assertEqual(code, 1)
-        self.assertIn("neither workflow.json nor trace.jsonl", buffer.getvalue())
+        self.assertIn("既没有 workflow.json 也没有 trace.jsonl", buffer.getvalue())
 
 
 class OrchestratorWorkflowTests(unittest.TestCase):

@@ -95,20 +95,20 @@ def render_text(plan: dict[str, Any], nodes, edges, depth) -> str:
     task_id = plan.get("task_id") or "-"
     root = Path(plan.get("_path") or "plan.json")
     lines = [
-        "plan : %s" % plan_id,
-        "task : %s" % task_id,
-        "file : %s" % root.name,
-        "graph: %d nodes, %d edges, depth %d" % (
+        "计划：%s" % plan_id,
+        "任务：%s" % task_id,
+        "文件：%s" % root.name,
+        "图：%d 节点，%d 边，深度 %d" % (
             len(nodes), len(edges), max(depth.values()) if depth else 0),
         "",
-        "%-6s %-14s %-4s %s" % ("id", "tool", "dep", "action"),
+        "%-6s %-14s %-4s %s" % ("id", "工具", "层", "动作"),
         "%-6s %-14s %-4s %s" % ("-" * 6, "-" * 14, "-" * 4, "-" * 6),
     ]
     for node in nodes:
         lines.append("%-6s %-14s %-4s %s" % (
             node["id"], node["tool"], depth[node["id"]], node["action"][:88]))
     lines.append("")
-    lines.append("edges: " + ", ".join("%s -> %s" % edge for edge in edges))
+    lines.append("边：" + ", ".join("%s -> %s" % edge for edge in edges))
     return "\n".join(lines)
 
 
@@ -138,14 +138,14 @@ def render_json(plan: dict[str, Any], nodes, edges, depth) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Print the DAG stored in plan.json")
-    parser.add_argument("path", help="plan.json or the run directory that contains it")
+    parser = argparse.ArgumentParser(description="打印 plan.json 中的计划 DAG")
+    parser.add_argument("path", help="plan.json 或包含它的运行目录")
     parser.add_argument("--format", choices=("text", "mermaid", "json"), default="text")
     args = parser.parse_args(argv)
 
     source = Path(args.path)
     if not source.exists():
-        print("not found: %s" % source, file=sys.stderr)
+        print("未找到：%s" % source, file=sys.stderr)
         return 2
 
     plan = load_plan(source)

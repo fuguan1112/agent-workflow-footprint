@@ -378,13 +378,13 @@ def write_summary(family: str, results: dict[str, Any]) -> None:
         json.dumps(results, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
     )
     lines = [
-        f"# {family} acceptance: one fresh run per task",
+        f"# {family} 验收：每道题一次全新运行",
         "",
-        f"Generated: {results['generated_at']}",
-        f"Family: {family}; tasks: {len(results['episodes'])}; runs per task: 1",
-        f"All passed: {results['all_passed']}",
+        f"生成时间：{results['generated_at']}",
+        f"任务族：{family}；题数：{len(results['episodes'])}；每题运行数：1",
+        f"全部通过：{results['all_passed']}",
         "",
-        "| episode | eval | score | run status | tool calls | trace events | plan relation | joint outcome | semantic state |",
+        "| episode | eval | 分数 | 运行状态 | 工具调用数 | trace 事件数 | 计划关系 | 联合结果 | 语义状态 |",
         "|---|---|---|---|---|---|---|---|---|",
     ]
     for episode_id, record in results["episodes"].items():
@@ -403,9 +403,9 @@ def write_summary(family: str, results: dict[str, Any]) -> None:
         )
     lines += [
         "",
-        "Each task is run once from a fresh workspace. This is an acceptance sample, not a strict three-run repeatability test.",
-        "Plan relation is descriptive and does not change task pass/fail; task result is eval.status and eval.score.",
-        "Raw workspace digests and per-run records remain in summary.json.",
+        "每道题都从全新工作区运行一次。这是验收样本，不是严格的三次重复性测试。",
+        "计划关系只作描述，不改变任务 pass/fail；任务结果以 eval.status 与 eval.score 为准。",
+        "原始工作区摘要与逐运行记录保留在 summary.json。",
         "",
     ]
     (base / "summary.md").write_text("\n".join(lines), encoding="utf-8")
@@ -447,7 +447,7 @@ def main() -> int:
     }
     for episode_id in episodes:
         task_id, _task_path = load_episode_task(episode_id)
-        print(f"[{args.family}] {episode_id} (one run)", flush=True)
+        print(f"[{args.family}] {episode_id}（一次运行）", flush=True)
         record = run_once(args.family, episode_id, task_id)
         results["episodes"][episode_id] = record
         results["all_passed"] = all(
@@ -455,9 +455,9 @@ def main() -> int:
         )
         write_summary(args.family, results)
         print(
-            f"  -> passed={record['passed']} status={record['eval_status']} "
-            f"tools={record['tool_calls']} events={record['trace_events']} "
-            f"semantic={record['semantic_state']} seconds={record['duration_s']}",
+            f"  -> 通过={record['passed']} 状态={record['eval_status']} "
+            f"工具={record['tool_calls']} 事件={record['trace_events']} "
+            f"语义={record['semantic_state']} 秒={record['duration_s']}",
             flush=True,
         )
     write_summary(args.family, results)

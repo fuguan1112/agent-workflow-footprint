@@ -113,7 +113,7 @@ def analyze_workflow(report: dict[str, Any]) -> dict[str, Any]:
         "gate_nonzero_wait_runs": len(nonzero_gate),
         "gate_nonzero_wait_run_ids": nonzero_gate,
         "gate_wait_ms_mean": round(gate_mean, 3) if gate_mean is not None else None,
-        "note": "Non-trivial deviation = plan_relation diverged and (coverage<0.8 or depth_ratio>1.5 or order_violations>0); valid runs are pass/fail only.",
+        "note": "非平凡偏离 = plan_relation 为 diverged 且（coverage<0.8 或 depth_ratio>1.5 或 order_violations>0）；有效运行仅含 pass/fail。",
     }
 
 
@@ -169,7 +169,7 @@ def analyze_calibration(calibration: dict[str, Any]) -> dict[str, Any]:
             }
             for r in sorted(rows, key=lambda x: int(x.get("size", 0)))
         ],
-        "note": "Warm TTFT is reported separately from first-request TTFT; cache hits are not claimed to make TTFT lower. Engine-side KV/TTFT replay (S8) was not run.",
+        "note": "warm TTFT 与首次请求 TTFT 分开报告；不声称缓存命中会降低 TTFT。未运行引擎侧 KV/TTFT 回放（S8）。",
     }
 
 
@@ -271,7 +271,7 @@ def analyze_separation(report: dict[str, Any], probe: dict[str, Any], scripted: 
         "scripted": scripted,
         "declaration_tax": declaration_tax,
         "probe_group_count": probe_summary.get("group_count"),
-        "note": "Scripted arm reports schema declaration tax only (no LLM success rate); LLM arm reports pass rate, conditional tokens on successful runs, and goodput per million tokens separately.",
+        "note": "scripted 臂只报告 schema 声明税（不含 LLM 成功率）；LLM 臂分别报告通过率、成功运行的条件 token 用量与每百万 token goodput。",
     }
 
 
@@ -294,7 +294,7 @@ def analyze_tool_utilization(report: dict[str, Any]) -> dict[str, Any]:
         "pool20": {k: pool.get(k) for k in ("runs", "tool_calls", "distractor_tool_calls", "distractor_call_ratio", "invalid_tool_calls", "invalid_call_ratio", "tools_count_mean")},
         "oracle": {k: oracle.get(k) for k in ("runs", "tool_calls", "distractor_tool_calls", "distractor_call_ratio", "invalid_tool_calls", "invalid_call_ratio", "tools_count_mean")},
         "warning": warning,
-        "note": "Distractor and invalid call rates are measurable, but low distractor usage means the pool20 manipulation is weak on behavior; schema tax is reported separately.",
+        "note": "干扰工具与无效调用率可统计，但干扰工具使用率偏低意味着 pool20 操纵对行为影响较弱；schema 税单独报告。",
     }
 
 
@@ -338,7 +338,7 @@ def analyze_simulated_user(report: dict[str, Any], runs_root: Path) -> dict[str,
         "s6_scripted_user_runs_without_gate": len([r for r in s6_gate_rows if r.get("gate_decision") is None]),
         "samples_by_mode": by_mode,
         "sample_runs": samples,
-        "note": "S6.5 human gate calibration was skipped by user scope, so reject-rate and rework comparability across scripted_user/llm_user/human is not testable. S6 waits are simulated-user waits (gate_simulated=true) and must not be reported as human waits.",
+        "note": "用户范围跳过 S6.5 真人门校准，因此无法检验 scripted_user/llm_user/human 的拒绝率与返工可比性。S6 等待为模拟用户等待（gate_simulated=true），不得报告为人类等待。",
     }
 
 
@@ -358,11 +358,11 @@ def decide(criteria: dict[str, dict[str, Any]]) -> dict[str, Any]:
         "failed_criteria": failed,
         "not_checked_criteria": not_checked,
         "warning_criteria": warned,
-        "scope_skipped": ["S6.5 human gate calibration (user scope)", "S8 engine replay / GPU rent (user scope)"],
+        "scope_skipped": ["S6.5 真人门校准（用户范围跳过）", "S8 引擎回放 / 租 GPU（用户范围跳过）"],
         "reporting_permitted": True,
         "notes": [
-            "Current S6 results may be reported with waits labeled simulated and errors separated from fails.",
-            "Do not expand task families until failed/not_checked criteria are resolved; S6.5 and S8 were intentionally skipped, so criterion 5 and engine-side KV claims remain open.",
+            "当前 S6 结果可以报告，但等待需标注为模拟，且 error 与 fail 分开。",
+            "在 failed/not_checked 判据解决前不要扩展任务族；S6.5 与 S8 被有意跳过，因此判据 5 与引擎侧 KV 声明仍未闭合。",
         ],
     }
 
@@ -385,43 +385,43 @@ def run_checks(report: dict[str, Any], calibration: dict[str, Any], probe: dict[
 
 
 def render_markdown(result: dict[str, Any]) -> str:
-    lines = ["# S9 Go/No-Go checks", ""]
+    lines = ["# S9 Go/No-Go 检查", ""]
     decision = result.get("decision") or {}
-    lines.append("**Decision:** `%s`" % decision.get("decision"))
+    lines.append("**决策：** `%s`" % decision.get("decision"))
     lines.append("")
-    lines.append("Failed criteria: %s" % (", ".join(decision.get("failed_criteria") or []) or "none"))
-    lines.append("Not checked: %s" % (", ".join(decision.get("not_checked_criteria") or []) or "none"))
-    lines.append("Warnings: %s" % (", ".join(decision.get("warning_criteria") or []) or "none"))
-    lines.append("Scope skipped: %s" % ("; ".join(decision.get("scope_skipped") or []) or "none"))
+    lines.append("未通过判据：%s" % (", ".join(decision.get("failed_criteria") or []) or "无"))
+    lines.append("未检查判据：%s" % (", ".join(decision.get("not_checked_criteria") or []) or "无"))
+    lines.append("警告判据：%s" % (", ".join(decision.get("warning_criteria") or []) or "无"))
+    lines.append("跳过的范围：%s" % ("; ".join(decision.get("scope_skipped") or []) or "无"))
     lines.append("")
     for name, entry in (result.get("criteria") or {}).items():
-        lines.append("## %s: %s" % (name, entry.get("status")))
+        lines.append("## %s：%s" % (name, entry.get("status")))
         for check, ok in (entry.get("checks") or {}).items():
-            lines.append("- %s: %s" % (check, "pass" if ok else "not met"))
+            lines.append("- %s：%s" % (check, "pass" if ok else "未满足"))
         if entry.get("note"):
-            lines.append("- note: %s" % entry["note"])
+            lines.append("- 备注：%s" % entry["note"])
         if name == "workflow_signal":
-            lines.append("- valid/error/deviation runs: %s / %s / %s (ratio=%s)" % (entry.get("valid_runs"), entry.get("error_runs"), entry.get("deviation_runs"), entry.get("deviation_ratio")))
-            lines.append("- rework classes=%s total=%s top3_coverage=%s" % (len(entry.get("rework_counts") or {}), entry.get("rework_total"), entry.get("rework_top3_coverage")))
-            lines.append("- simulated gate nonzero wait runs: %s/%s (mean ms=%s)" % (entry.get("gate_nonzero_wait_runs"), entry.get("gate_simulated_runs"), entry.get("gate_wait_ms_mean")))
-            lines.append("- deviation run_ids: %s" % (", ".join(entry.get("deviation_run_ids") or []) or "none"))
-            lines.append("- error run_ids: %s" % (", ".join(entry.get("error_run_ids") or []) or "none"))
+            lines.append("- 有效/error/偏离运行数：%s / %s / %s（比例=%s）" % (entry.get("valid_runs"), entry.get("error_runs"), entry.get("deviation_runs"), entry.get("deviation_ratio")))
+            lines.append("- 返工类别数=%s 事件总数=%s 前三类覆盖率=%s" % (len(entry.get("rework_counts") or {}), entry.get("rework_total"), entry.get("rework_top3_coverage")))
+            lines.append("- 模拟门非零等待运行数：%s/%s（平均 ms=%s）" % (entry.get("gate_nonzero_wait_runs"), entry.get("gate_simulated_runs"), entry.get("gate_wait_ms_mean")))
+            lines.append("- 偏离 run_ids：%s" % (", ".join(entry.get("deviation_run_ids") or []) or "无"))
+            lines.append("- error run_ids：%s" % (", ".join(entry.get("error_run_ids") or []) or "无"))
         elif name == "calibration_signal":
-            lines.append("- prompt 0->40 token ratio: %s (%s -> %s)" % (entry.get("prompt_40_to_0_ratio"), entry.get("prompt_tokens_size_0"), entry.get("prompt_tokens_size_40")))
-            lines.append("- warm cache hit ratios by size: %s" % json.dumps(entry.get("warm_cache_hit_ratios_by_size"), sort_keys=True))
+            lines.append("- 提示 token 0→40 比值：%s（%s -> %s）" % (entry.get("prompt_40_to_0_ratio"), entry.get("prompt_tokens_size_0"), entry.get("prompt_tokens_size_40")))
+            lines.append("- 各规模 warm 缓存命中率：%s" % json.dumps(entry.get("warm_cache_hit_ratios_by_size"), sort_keys=True))
         elif name == "capability_load_separation":
-            lines.append("- LLM profile fields: %s" % json.dumps(entry.get("llm_profile_fields"), sort_keys=True))
-            lines.append("- scripted task groups: %s complete=%s" % ((entry.get("scripted") or {}).get("task_groups"), (entry.get("scripted") or {}).get("complete")))
-            lines.append("- declaration tax rows: %s" % json.dumps(entry.get("declaration_tax"), sort_keys=True))
+            lines.append("- LLM profile 字段：%s" % json.dumps(entry.get("llm_profile_fields"), sort_keys=True))
+            lines.append("- scripted 任务组：%s complete=%s" % ((entry.get("scripted") or {}).get("task_groups"), (entry.get("scripted") or {}).get("complete")))
+            lines.append("- 声明税行：%s" % json.dumps(entry.get("declaration_tax"), sort_keys=True))
         elif name == "tool_utilization":
             lines.append("- pool20: %s" % json.dumps(entry.get("pool20"), sort_keys=True))
             lines.append("- oracle: %s" % json.dumps(entry.get("oracle"), sort_keys=True))
         elif name == "simulated_user_credibility":
-            lines.append("- S6 scripted_user decisions: %s" % json.dumps(entry.get("s6_scripted_user_decisions"), sort_keys=True))
-            lines.append("- samples by mode: %s" % json.dumps(entry.get("samples_by_mode"), sort_keys=True))
+            lines.append("- S6 scripted_user 决策：%s" % json.dumps(entry.get("s6_scripted_user_decisions"), sort_keys=True))
+            lines.append("- 按模式样本：%s" % json.dumps(entry.get("samples_by_mode"), sort_keys=True))
         lines.append("")
     if decision.get("notes"):
-        lines.append("## Notes")
+        lines.append("## 说明")
         for note in decision["notes"]:
             lines.append("- %s" % note)
         lines.append("")
@@ -456,11 +456,11 @@ def main(argv: list[str] | None = None) -> int:
     loaded = {}
     for key, path in paths.items():
         if path is None:
-            print("missing %s input" % key, file=sys.stderr)
+            print("缺少 %s 输入" % key, file=sys.stderr)
             return 1
         data = _read_json(Path(path))
         if data is None:
-            print("cannot read %s input: %s" % (key, path), file=sys.stderr)
+            print("无法读取 %s 输入：%s" % (key, path), file=sys.stderr)
             return 1
         loaded[key] = data
     result = run_checks(loaded["report"], loaded["calibration"], loaded["probe"], runs_root)
@@ -469,9 +469,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.json:
         print(json.dumps(result, indent=2, ensure_ascii=False))
     else:
-        print("wrote %s" % json_path)
-        print("wrote %s" % md_path)
-        print("decision: %s" % result["decision"]["decision"])
+        print("已写出 %s" % json_path)
+        print("已写出 %s" % md_path)
+        print("决策：%s" % result["decision"]["decision"])
     return 0
 
 

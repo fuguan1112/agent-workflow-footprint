@@ -150,19 +150,19 @@ def _group(rows: list[dict[str, Any]], key: str) -> dict[str, list[dict[str, Any
 def render_markdown(report: dict[str, Any]) -> str:
     summary = report["summary"]
     lines = [
-        "# Plan alignment report",
+        "# 计划对齐报告",
         "",
-        "Generated: " + report["generated_at"],
+        "生成时间：" + report["generated_at"],
         "",
-        "Runs: " + str(summary["runs"]),
+        "运行数：" + str(summary["runs"]),
         "",
-        "Plan relation: " + ", ".join(f"{key}={value}" for key, value in summary["plan_relation"].items()),
+        "计划关系：" + ", ".join(f"{key}={value}" for key, value in summary["plan_relation"].items()),
         "",
-        "Joint outcome: " + ", ".join(f"{key}={value}" for key, value in summary["joint_outcome"].items()),
+        "联合结果：" + ", ".join(f"{key}={value}" for key, value in summary["joint_outcome"].items()),
         "",
-        "## Attribution reasons (diverged runs only)",
+        "## 归因原因（仅 diverged 运行）",
         "",
-        "| reason | runs |",
+        "| 原因 | 运行数 |",
         "|---|---:|",
     ]
     for reason in REASON_ORDER:
@@ -170,9 +170,9 @@ def render_markdown(report: dict[str, Any]) -> str:
             lines.append(f"| {reason} | {summary['attribution_reason_counts'][reason]} |")
     lines += [
         "",
-        "## By family",
+        "## 按任务族",
         "",
-        "| family | runs | task pass | task fail | aligned | diverged | not_applicable | top reasons |",
+        "| 任务族 | 运行数 | 任务 pass | 任务 fail | aligned | diverged | not_applicable | 主要原因 |",
         "|---|---:|---:|---:|---:|---:|---:|---|",
     ]
     for family, item in sorted(summary["by_family"].items()):
@@ -183,9 +183,9 @@ def render_markdown(report: dict[str, Any]) -> str:
         )
     lines += [
         "",
-        "## Diverged runs",
+        "## 偏离运行",
         "",
-        "| episode | family | joint outcome | reasons | first divergence | extra calls | skipped steps | order | coverage |",
+        "| episode | 任务族 | 联合结果 | 原因 | 首次偏离 | 额外调用数 | 跳过步骤数 | 乱序数 | 覆盖率 |",
         "|---|---|---|---|---|---:|---:|---:|---:|",
     ]
     for row in report["runs"]:
@@ -207,7 +207,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     rows = collect_runs(args.runs_root)
     if not rows:
-        print(f"no eval.json found under {args.runs_root}")
+        print(f"在 {args.runs_root} 下未找到 eval.json")
         return 1
     report = build_report(rows)
     args.out_dir.mkdir(parents=True, exist_ok=True)
@@ -216,8 +216,8 @@ def main(argv: list[str] | None = None) -> int:
     json_path.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
     md_path.write_text(render_markdown(report), encoding="utf-8")
     print(json.dumps(report["summary"], ensure_ascii=False, indent=2))
-    print(f"wrote {json_path}")
-    print(f"wrote {md_path}")
+    print(f"已写出 {json_path}")
+    print(f"已写出 {md_path}")
     return 0
 
 

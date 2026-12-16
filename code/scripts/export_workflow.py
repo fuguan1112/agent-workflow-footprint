@@ -33,7 +33,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     runs = iter_runs(args.paths)
     if not runs:
-        print("no run directories with trace.jsonl found")
+        print("未找到包含 trace.jsonl 的运行目录")
         return 1
     for run_dir in runs:
         workflow = write_workflow(run_dir)

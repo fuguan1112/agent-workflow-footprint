@@ -200,7 +200,7 @@ class PilotReportTests(unittest.TestCase):
         self.build_fixture()
         report = pilot_report.load_report(self.runs_root, pattern="l1-*-pilot-s*-*", representative="l1-alpha-001-pilot-s0-pool20")
         self.assertEqual(report["representative"]["run_id"], "l1-alpha-001-pilot-s0-pool20")
-        self.assertTrue(report["representative"]["selection_reason"].startswith("explicit"))
+        self.assertTrue(report["representative"]["selection_reason"].startswith("显式"))
         empty_root = self.root / "empty"
         empty_root.mkdir()
         empty = pilot_report.load_report(empty_root, pattern="nothing-*")
