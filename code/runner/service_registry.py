@@ -212,7 +212,9 @@ class ServiceRegistry:
     ) -> None:
         service_id = str(service_id)
         with self._lock:
-            entry = dict(self._services.get(service_id) or {"service_id": service_id})
+            entry: dict[str, Any] = dict(
+                self._services.get(service_id) or {"service_id": service_id}
+            )
             entry.update({
                 "status": str(status),
                 "stopped_at": utc_now(),

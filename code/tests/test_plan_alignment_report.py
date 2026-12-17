@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import importlib.util
 import shutil
 import sys
 import unittest
@@ -12,7 +13,17 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 
-from report_plan_alignment import attribution_reasons, build_report, collect_runs, render_markdown  # noqa: E402
+spec = importlib.util.spec_from_file_location(
+    "report_plan_alignment", ROOT / "scripts" / "report_plan_alignment.py",
+)
+assert spec is not None and spec.loader is not None
+report_plan_alignment = importlib.util.module_from_spec(spec)
+sys.modules[spec.name] = report_plan_alignment
+spec.loader.exec_module(report_plan_alignment)
+attribution_reasons = report_plan_alignment.attribution_reasons
+build_report = report_plan_alignment.build_report
+collect_runs = report_plan_alignment.collect_runs
+render_markdown = report_plan_alignment.render_markdown
 
 TEMP_ROOT = ROOT / "runs" / "_tmp_plan_alignment"
 

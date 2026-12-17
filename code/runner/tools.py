@@ -24,7 +24,7 @@ import urllib.parse
 import urllib.request
 import zipfile
 from pathlib import Path
-from typing import Any, Callable, Iterable
+from typing import Any, Callable, ClassVar, Iterable
 
 from .episode import Observation
 from .observe import FootprintSampler, ResourceSampler
@@ -510,10 +510,10 @@ class ToolAdapter:
     returns text or raises.  The runtime adds policy and measurement around it.
     """
 
-    manifest: dict[str, Any] = {}
+    default_manifest: ClassVar[dict[str, Any]] = {}
 
     def __init__(self, manifest: dict[str, Any] | None = None) -> None:
-        self._manifest = dict(manifest if manifest is not None else type(self).manifest)
+        self._manifest = dict(manifest if manifest is not None else type(self).default_manifest)
 
     @property
     def name(self) -> str:
@@ -577,7 +577,7 @@ class MockAdapter(ToolAdapter):
 class FsAdapter(ToolAdapter):
     """Filesystem backend rooted at one episode workspace."""
 
-    manifest = FS_MANIFEST
+    default_manifest = FS_MANIFEST
 
     def __init__(
         self,
@@ -680,7 +680,7 @@ class SqliteAdapter(ToolAdapter):
     model cannot rely on a writable statement being rejected late.
     """
 
-    manifest = SQLITE_MANIFEST
+    default_manifest = SQLITE_MANIFEST
     _ALLOWED_ACTIONS = {
         sqlite3.SQLITE_SELECT,
         sqlite3.SQLITE_READ,
@@ -849,7 +849,7 @@ class WritableSqliteAdapter(SqliteAdapter):
     to the executor and does not leave a partial transaction.
     """
 
-    manifest = SQLITE_WRITE_MANIFEST
+    default_manifest = SQLITE_WRITE_MANIFEST
     _ALLOWED_ACTIONS = {
         getattr(sqlite3, action)
         for action in (
@@ -1006,7 +1006,7 @@ class McpToolAdapter(ToolAdapter):
         manifest: dict[str, Any] | None = None,
         service_registry: ServiceRegistry | None = None,
     ) -> None:
-        super().__init__(manifest or type(self).manifest)
+        super().__init__(manifest or type(self).default_manifest)
         self.workspace = Path(workspace).resolve()
         self.workspace.mkdir(parents=True, exist_ok=True)
         self.initial_source = (
@@ -1175,13 +1175,13 @@ class McpToolAdapter(ToolAdapter):
 
 
 class FilesystemMcpAdapter(McpToolAdapter):
-    manifest = FILESYSTEM_MCP_MANIFEST
+    default_manifest = FILESYSTEM_MCP_MANIFEST
     server_module = "runner.mcp_servers.filesystem_server"
     remote_tool_name = "filesystem"
 
 
 class SqliteMcpAdapter(McpToolAdapter):
-    manifest = SQLITE_MCP_MANIFEST
+    default_manifest = SQLITE_MCP_MANIFEST
     server_module = "runner.mcp_servers.sqlite_server"
     remote_tool_name = "sqlite"
 
@@ -1189,7 +1189,7 @@ class SqliteMcpAdapter(McpToolAdapter):
 class GitAdapter(ToolAdapter):
     """Read-only Git CLI backend rooted at one episode workspace."""
 
-    manifest = GIT_MANIFEST
+    default_manifest = GIT_MANIFEST
 
     def __init__(self, workspace: str | Path) -> None:
         super().__init__(GIT_MANIFEST)
@@ -1274,7 +1274,7 @@ class GitAdapter(ToolAdapter):
 class PytestAdapter(ToolAdapter):
     """Run pytest inside one episode workspace."""
 
-    manifest = PYTEST_MANIFEST
+    default_manifest = PYTEST_MANIFEST
 
     def __init__(self, workspace: str | Path) -> None:
         super().__init__(PYTEST_MANIFEST)
@@ -1376,7 +1376,7 @@ class PythonAdapter(ToolAdapter):
     task scope are enforced at the episode level, not by this subprocess.
     """
 
-    manifest = PYTHON_MANIFEST
+    default_manifest = PYTHON_MANIFEST
 
     def __init__(self, workspace: str | Path) -> None:
         super().__init__(PYTHON_MANIFEST)
@@ -1510,7 +1510,7 @@ class HttpFetchAdapter(ToolAdapter):
     a large PDF or HTML page cannot silently consume the run's context.
     """
 
-    manifest = HTTP_FETCH_MANIFEST
+    default_manifest = HTTP_FETCH_MANIFEST
 
     def __init__(self, workspace: str | Path, options: dict[str, Any] | None = None) -> None:
         super().__init__(HTTP_FETCH_MANIFEST)
@@ -1620,7 +1620,7 @@ class HttpFetchAdapter(ToolAdapter):
 class StageAdapter(ToolAdapter):
     """Validate a stage boundary; event emission belongs to the orchestrator."""
 
-    manifest = STAGE_MANIFEST
+    default_manifest = STAGE_MANIFEST
 
     def __init__(self) -> None:
         super().__init__(STAGE_MANIFEST)
@@ -1646,7 +1646,7 @@ class StageAdapter(ToolAdapter):
 class GateAdapter(ToolAdapter):
     """Gate reviewer: human decision file, scripted/LLM user, or auto smoke."""
 
-    manifest = GATE_MANIFEST
+    default_manifest = GATE_MANIFEST
     _GATE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 
     def __init__(self, workspace: str | Path, options: dict[str, Any] | None = None) -> None:
@@ -1854,7 +1854,7 @@ class TicketsApiAdapter(ToolAdapter):
     not claimed to be an authoritative cloud measurement.
     """
 
-    manifest = TICKETS_API_MANIFEST
+    default_manifest = TICKETS_API_MANIFEST
 
     def __init__(
         self,
@@ -2264,7 +2264,7 @@ class TicketsApiAdapter(ToolAdapter):
 class ApprovalAdapter(ToolAdapter):
     """Local refund policy gate; records one approval row per request."""
 
-    manifest = APPROVAL_MANIFEST
+    default_manifest = APPROVAL_MANIFEST
 
     def __init__(
         self,

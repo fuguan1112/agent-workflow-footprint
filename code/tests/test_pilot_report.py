@@ -11,8 +11,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location("pilot_report_script", ROOT / "scripts" / "pilot_report.py")
+assert spec is not None and spec.loader is not None
 pilot_report = importlib.util.module_from_spec(spec)
-assert spec.loader is not None
 spec.loader.exec_module(pilot_report)
 
 

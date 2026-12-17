@@ -189,6 +189,7 @@ class TicketsApiAdapterTest(unittest.TestCase):
         try:
             adapter = registry.get("tickets.api")
             self.assertIsInstance(adapter, TicketsApiAdapter)
+            assert isinstance(adapter, TicketsApiAdapter)
             self.assertTrue(adapter.remote_tool)
             self.assertEqual(registry.tool_versions(), {"approval.local": "0.1.0", "tickets.api": "0.1.0"})
         finally:

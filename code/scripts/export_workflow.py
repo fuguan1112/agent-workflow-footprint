@@ -1,4 +1,4 @@
-"""Rebuild workflow.json and load.csv for one or more run directories."""
+"""Rebuild workflow.json, load.csv and split JSON load files beside trace.jsonl."""
 
 from __future__ import annotations
 

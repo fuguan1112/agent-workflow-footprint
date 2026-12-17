@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import shutil
+import importlib.util
 import sys
 import unittest
 import uuid
@@ -11,7 +12,15 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 
-from run_layout import family_for, resolve_run_dir  # noqa: E402
+spec = importlib.util.spec_from_file_location(
+    "run_layout", ROOT / "scripts" / "run_layout.py",
+)
+assert spec is not None and spec.loader is not None
+run_layout = importlib.util.module_from_spec(spec)
+sys.modules[spec.name] = run_layout
+spec.loader.exec_module(run_layout)
+family_for = run_layout.family_for
+resolve_run_dir = run_layout.resolve_run_dir
 
 TEMP_ROOT = ROOT / "runs" / "_tmp_run_layout"
 

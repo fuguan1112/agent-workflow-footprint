@@ -7,6 +7,7 @@ import os
 import shutil
 import unittest
 import urllib.error
+from email.message import Message
 from pathlib import Path
 from unittest.mock import patch
 
@@ -358,7 +359,7 @@ class AgentProtocolTest(unittest.TestCase):
             agent._plan()
 
     def test_post_retries_429_then_succeeds(self):
-        error = urllib.error.HTTPError("http://fake", 429, "rate limited", {}, None)
+        error = urllib.error.HTTPError("http://fake", 429, "rate limited", Message(), None)
         ok = _FakeResponse({"choices": [{"message": {"content": "ok"}}], "usage": {}})
         calls: list[object] = []
 
@@ -380,7 +381,7 @@ class AgentProtocolTest(unittest.TestCase):
 
     def test_post_gives_up_after_three_attempts(self):
         def always_429(request, timeout=None):
-            raise urllib.error.HTTPError("http://fake", 503, "down", {}, None)
+            raise urllib.error.HTTPError("http://fake", 503, "down", Message(), None)
 
         agent = OpenAIAgent({"model": "fake", "base_url": "http://fake", "api_key_env": "FAKE_KEY"}, [])
         with patch.dict(os.environ, {"FAKE_KEY": "k"}), \

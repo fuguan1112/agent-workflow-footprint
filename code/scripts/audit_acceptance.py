@@ -99,7 +99,11 @@ def audit_one(episode_id: str) -> dict[str, Any]:
     remote_calls = [event for event in tool_calls if event.get("remote_tool") is True]
     local_calls = [event for event in tool_calls if event.get("remote_tool") is not True]
 
-    footprints = [event.get("client_footprint") for event in tool_calls if event.get("client_footprint")]
+    footprints: list[dict[str, Any]] = []
+    for event in tool_calls:
+        footprint = event.get("client_footprint")
+        if isinstance(footprint, dict):
+            footprints.append(footprint)
     null_counts: dict[str, int] = {}
     zero_counts: dict[str, int] = {}
     for field in FOOTPRINT_FIELDS:

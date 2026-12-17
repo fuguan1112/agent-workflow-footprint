@@ -12,8 +12,8 @@ ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location(
     "calibrate_tools", ROOT / "scripts" / "calibrate_tools.py",
 )
+assert spec is not None and spec.loader is not None
 calibrate_tools = importlib.util.module_from_spec(spec)
-assert spec.loader is not None
 spec.loader.exec_module(calibrate_tools)
 
 

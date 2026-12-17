@@ -165,7 +165,10 @@ class AgentRequestCaptureTest(unittest.TestCase):
         self.assertGreater(action.schema_chars, 0)
         self.assertEqual(action.max_tokens, 2048)
         self.assertEqual(action.temperature, 0.0)
-        self.assertEqual(action.usage_raw["prompt_cache_hit_tokens"], 60)
+        usage = action.usage_raw
+        self.assertIsNotNone(usage)
+        assert usage is not None
+        self.assertEqual(usage["prompt_cache_hit_tokens"], 60)
         self.assertEqual(
             action.messages_sha256,
             hashlib.sha256(
@@ -333,8 +336,10 @@ class PlannerRequestTraceTest(_Scratch):
         self.assertEqual(result.max_tokens, 1000)
         self.assertEqual(result.temperature, 0.2)
         self.assertEqual(result.usage_raw["prompt_cache_hit_tokens"], 30)
-        self.assertEqual(len(result.messages), 2)
-        self.assertEqual(result.messages[0]["role"], "system")
+        messages = result.messages
+        assert messages is not None
+        self.assertEqual(len(messages), 2)
+        self.assertEqual(messages[0]["role"], "system")
         self.assertEqual(
             result.messages_sha256,
             hashlib.sha256(

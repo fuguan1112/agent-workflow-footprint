@@ -1,8 +1,16 @@
-"""Derive workflow.json and load.csv from a completed run directory.
+"""Derive workflow.json, load.csv and split JSON load files from a completed run directory.
 
 The workflow is the primary dataset object; load is measured on its nodes.
 trace.jsonl is the evidence source. plan.json, eval.json and run_meta.json
 are optional enrichments so the exporter can also rebuild older runs.
+
+Besides the compatibility wide table load.csv, write_workflow writes three
+focused JSON files next to trace.jsonl: requests.json (one record per
+llm_call, without the messages payload), tools.json (one record per tool_call)
+and stages.json (one record per stage span).  Each JSON file is a wrapper
+object with schema_version/episode_id/source/count plus its records array;
+numbers, booleans and null stay native JSON values and the format is
+pretty-printed for humans and directly parseable by scripts.
 
 Usage:
     python -m runner.workflow <run_dir>
@@ -31,6 +39,33 @@ LOAD_COLUMNS = [
     "retry_count", "gate_id", "gate_decision", "gate_simulated",
     "gate_reject_reason",
 ]
+
+REQUEST_FIELDS = [
+    "request_index", "seq", "node_id", "step_id", "parent_id",
+    "stage", "phase", "model", "status", "finish_reason", "truncated",
+    "max_tokens", "temperature", "prompt_tokens", "completion_tokens",
+    "total_tokens", "cached_tokens", "cache_miss_tokens", "cache_hit_ratio",
+    "context_delta_tokens", "ttft_ms", "latency_ms", "tools_count",
+    "schema_chars", "schema_tokens_est",
+]
+
+TOOL_FIELDS = [
+    "seq", "node_id", "step_id", "parent_id", "stage", "tool",
+    "tool_role", "mock", "status", "latency_ms", "active_ms", "wait_ms",
+    "bytes_in", "bytes_out", "content_len", "exec_mode", "network_path",
+    "remote_tool", "authoritative", "network_rtt_ms", "server_processing_ms",
+    "http_status", "retry_count", "attempt", "retryable", "failure_origin",
+    "error", "cpu_pct", "rss_mb", "gpu_mem_mb", "client_cpu_ms",
+    "client_rss_peak_mb", "system_mem_used_mb",
+]
+
+STAGE_FIELDS = [
+    "stage", "status", "start_seq", "end_seq",
+    "start_step_id", "end_step_id", "start_ts", "end_ts", "duration_ms",
+    "note",
+]
+
+LOAD_RECORD_FILES = ("requests.json", "tools.json", "stages.json")
 
 
 def _read_json(path: Path) -> dict[str, Any] | None:
@@ -145,6 +180,8 @@ def _stage_spans(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 "stage": stage,
                 "start_seq": _int(event.get("seq")),
                 "end_seq": None,
+                "start_step_id": _int(event.get("step_id")),
+                "end_step_id": None,
                 "start_ts": event.get("ts"),
                 "end_ts": None,
                 "duration_ms": None,
@@ -160,6 +197,8 @@ def _stage_spans(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 "stage": stage,
                 "start_seq": start.get("start_seq") if start else None,
                 "end_seq": _int(event.get("seq")),
+                "start_step_id": start.get("start_step_id") if start else None,
+                "end_step_id": _int(event.get("step_id")),
                 "start_ts": start.get("start_ts") if start else None,
                 "end_ts": event.get("ts"),
                 "duration_ms": duration,
@@ -498,7 +537,8 @@ def _build_nodes(
                 node["gate_request_node"] = tool_id
 
     if plan_json is not None:
-        steps = plan_json.get("steps") if isinstance(plan_json.get("steps"), list) else []
+        raw_steps = plan_json.get("steps")
+        steps: list[Any] = raw_steps if isinstance(raw_steps, list) else []
         if "plan-1" in by_id:
             by_id["plan-1"]["plan_step_count"] = len(steps)
         raw_edges = plan_json.get("edges")
@@ -878,28 +918,235 @@ def _csv_value(value: Any) -> str:
     return str(value)
 
 
-def workflow_paths(run_dir: str | Path, out_dir: str | Path | None = None) -> tuple[Path, Path]:
-    run_path = Path(run_dir)
-    target = Path(out_dir) if out_dir is not None else run_path
+def _bool(value: Any) -> bool | None:
+    if isinstance(value, bool):
+        return value
+    if value is None:
+        return None
+    if isinstance(value, str):
+        lowered = value.strip().lower()
+        if lowered in {"true", "1", "yes"}:
+            return True
+        if lowered in {"false", "0", "no"}:
+            return False
+        return None
+    if isinstance(value, (int, float)):
+        return bool(value)
+    return None
+
+
+def request_records(
+    events: list[dict[str, Any]], spans: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """One record per LLM request (llm_call event), including the planner."""
+    rows: list[dict[str, Any]] = []
+    for event in events:
+        if event.get("type") != "llm_call":
+            continue
+        tokens = _tokens_from_event(event)
+        prompt_tokens = tokens["prompt_tokens"]
+        cached_tokens = tokens["cached_tokens"]
+        cache_miss_tokens = _int(event.get("cache_miss_tokens"))
+        if cache_miss_tokens is None and prompt_tokens is not None and cached_tokens is not None:
+            cache_miss_tokens = max(0, prompt_tokens - cached_tokens)
+        cache_hit_ratio = _float(event.get("cache_hit_ratio"))
+        if cache_hit_ratio is None and prompt_tokens and cached_tokens is not None:
+            cache_hit_ratio = round(cached_tokens / prompt_tokens, 4)
+        seq = _int(event.get("seq"))
+        phase = event.get("phase")
+        stage = "plan" if phase == "plan" else _active_stage(seq, spans)
+        rows.append({
+            "request_index": len(rows) + 1,
+            "seq": seq,
+            "node_id": event.get("node_id"),
+            "step_id": _int(event.get("step_id")),
+            "parent_id": event.get("parent_id"),
+            "stage": stage,
+            "phase": phase,
+            "model": event.get("model"),
+            "status": event.get("status"),
+            "finish_reason": event.get("finish_reason"),
+            "truncated": _bool(event.get("truncated")),
+            "max_tokens": _int(event.get("max_tokens")),
+            "temperature": _float(event.get("temperature")),
+            "prompt_tokens": prompt_tokens,
+            "completion_tokens": tokens["completion_tokens"],
+            "total_tokens": tokens["total_tokens"],
+            "cached_tokens": cached_tokens,
+            "cache_miss_tokens": cache_miss_tokens,
+            "cache_hit_ratio": cache_hit_ratio,
+            "context_delta_tokens": _int(event.get("context_delta_tokens")),
+            "ttft_ms": _float(event.get("ttft_ms")),
+            "latency_ms": _float(event.get("latency_ms")),
+            "tools_count": _int(event.get("tools_count")),
+            "schema_chars": _int(event.get("schema_chars")),
+            "schema_tokens_est": _int(event.get("schema_tokens_est")),
+        })
+    return rows
+
+
+def tool_records(
+    events: list[dict[str, Any]], spans: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """One record per tool call (tool_call event), with derived core/distractor role."""
+    tools_core: set[str] = set()
+    tools_distractors: set[str] = set()
+    for event in events:
+        if event.get("type") == "episode_start":
+            tools_core = {str(item) for item in event.get("tools_core") or []}
+            tools_distractors = {str(item) for item in event.get("tools_distractors") or []}
+            break
+    rows: list[dict[str, Any]] = []
+    for event in events:
+        if event.get("type") != "tool_call":
+            continue
+        seq = _int(event.get("seq"))
+        tool = event.get("tool")
+        tool_name = str(tool) if tool is not None else ""
+        role = None
+        if tool_name:
+            if tool_name in tools_core:
+                role = "core"
+            elif tool_name in tools_distractors:
+                role = "distractor"
+        latency = _float(event.get("latency_ms"))
+        wait_ms = _float(event.get("gate_wait_ms")) if tool == "gate.request" else None
+        active_ms = latency
+        if active_ms is not None and wait_ms is not None:
+            active_ms = round(max(0.0, active_ms - wait_ms), 3)
+        exec_mode = event.get("exec_mode")
+        mock = _bool(event.get("mock"))
+        if mock is None:
+            mock = exec_mode == "mock_local"
+        raw_footprint = event.get("client_footprint")
+        footprint: dict[str, Any] = raw_footprint if isinstance(raw_footprint, dict) else {}
+        rows.append({
+            "seq": seq,
+            "node_id": event.get("node_id"),
+            "step_id": _int(event.get("step_id")),
+            "parent_id": event.get("parent_id"),
+            "stage": _active_stage(seq, spans),
+            "tool": tool,
+            "tool_role": role,
+            "mock": mock,
+            "status": event.get("status"),
+            "latency_ms": latency,
+            "active_ms": active_ms,
+            "wait_ms": wait_ms,
+            "bytes_in": _int(event.get("bytes_in")),
+            "bytes_out": _int(event.get("bytes_out")),
+            "content_len": _int(event.get("content_len")),
+            "exec_mode": exec_mode,
+            "network_path": event.get("network_path"),
+            "remote_tool": _bool(event.get("remote_tool")),
+            "authoritative": _bool(event.get("authoritative")),
+            "network_rtt_ms": _float(event.get("network_rtt_ms")),
+            "server_processing_ms": _float(event.get("server_processing_ms")),
+            "http_status": _int(event.get("http_status")),
+            "retry_count": _int(event.get("retry_count")),
+            "attempt": _int(event.get("attempt")),
+            "retryable": _bool(event.get("retryable")),
+            "failure_origin": event.get("failure_origin"),
+            "error": _preview(event.get("error"), 300),
+            "cpu_pct": _float(event.get("cpu_pct")),
+            "rss_mb": _float(event.get("rss_mb")),
+            "gpu_mem_mb": _float(event.get("gpu_mem_mb")),
+            "client_cpu_ms": _float(event.get("client_cpu_ms")) if event.get("client_cpu_ms") is not None else _float(footprint.get("cpu_ms")),
+            "client_rss_peak_mb": _float(event.get("client_rss_peak_mb")) if event.get("client_rss_peak_mb") is not None else _float(footprint.get("rss_peak_mb")),
+            "system_mem_used_mb": _float(event.get("system_mem_used_mb")) if event.get("system_mem_used_mb") is not None else _float(footprint.get("system_mem_used_mb")),
+        })
+    return rows
+
+
+def stage_records(workflow: dict[str, Any]) -> list[dict[str, Any]]:
+    """One record per stage span in the derived workflow."""
+    rows: list[dict[str, Any]] = []
+    for span in (workflow.get("derived") or {}).get("stage_spans") or []:
+        if not isinstance(span, dict):
+            continue
+        rows.append({
+            "stage": span.get("stage"),
+            "status": span.get("status"),
+            "start_seq": span.get("start_seq"),
+            "end_seq": span.get("end_seq"),
+            "start_step_id": span.get("start_step_id"),
+            "end_step_id": span.get("end_step_id"),
+            "start_ts": span.get("start_ts"),
+            "end_ts": span.get("end_ts"),
+            "duration_ms": _float(span.get("duration_ms")),
+            "note": span.get("note"),
+        })
+    return rows
+
+
+def _write_csv(path: Path, columns: list[str], rows: list[dict[str, Any]]) -> None:
+    with path.open("w", encoding="utf-8", newline="") as fh:
+        writer = csv.DictWriter(fh, fieldnames=columns, lineterminator="\n")
+        writer.writeheader()
+        for row in rows:
+            writer.writerow({column: _csv_value(row.get(column)) for column in columns})
+
+
+def _write_json(path: Path, payload: dict[str, Any]) -> None:
+    path.write_text(
+        json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8",
+    )
+
+
+def workflow_paths(run_dir: str | Path) -> tuple[Path, Path]:
+    """workflow.json and load.csv always live beside trace.jsonl."""
+    target = Path(run_dir)
     return target / "workflow.json", target / "load.csv"
 
 
-def write_workflow(
-    run_dir: str | Path, out_dir: str | Path | None = None,
-) -> dict[str, Any]:
-    """Write workflow.json and load.csv and return the workflow dictionary."""
+def load_table_paths(run_dir: str | Path) -> dict[str, Path]:
+    """All load outputs live in the same directory as the episode trace."""
+    target = Path(run_dir)
+    return {
+        "workflow": target / "workflow.json",
+        "load": target / "load.csv",
+        "requests": target / "requests.json",
+        "tools": target / "tools.json",
+        "stages": target / "stages.json",
+    }
+
+
+def write_workflow(run_dir: str | Path) -> dict[str, Any]:
+    """Write workflow.json, load.csv and split JSON load files beside trace.jsonl."""
     workflow = build_workflow(run_dir)
-    workflow_path, load_path = workflow_paths(run_dir, out_dir)
-    workflow_path.parent.mkdir(parents=True, exist_ok=True)
-    load_path.parent.mkdir(parents=True, exist_ok=True)
-    workflow_path.write_text(
+    paths = load_table_paths(run_dir)
+    paths["workflow"].parent.mkdir(parents=True, exist_ok=True)
+    paths["workflow"].write_text(
         json.dumps(workflow, ensure_ascii=False, indent=2) + "\n", encoding="utf-8",
     )
-    with load_path.open("w", encoding="utf-8", newline="") as fh:
-        writer = csv.DictWriter(fh, fieldnames=LOAD_COLUMNS, lineterminator="\n")
-        writer.writeheader()
-        for row in load_csv_rows(workflow):
-            writer.writerow({key: _csv_value(value) for key, value in row.items()})
+    _write_csv(paths["load"], LOAD_COLUMNS, load_csv_rows(workflow))
+    events, _warnings = _read_events(Path(run_dir) / "trace.jsonl")
+    spans = (workflow.get("derived") or {}).get("stage_spans") or []
+    episode_id = (workflow.get("summary") or {}).get("episode_id")
+    request_rows = request_records(events, spans)
+    tool_rows = tool_records(events, spans)
+    stage_rows = stage_records(workflow)
+    _write_json(paths["requests"], {
+        "schema_version": "load.requests.v1",
+        "episode_id": episode_id,
+        "source": "trace.jsonl",
+        "request_count": len(request_rows),
+        "requests": request_rows,
+    })
+    _write_json(paths["tools"], {
+        "schema_version": "load.tools.v1",
+        "episode_id": episode_id,
+        "source": "trace.jsonl",
+        "tool_call_count": len(tool_rows),
+        "tool_calls": tool_rows,
+    })
+    _write_json(paths["stages"], {
+        "schema_version": "load.stages.v1",
+        "episode_id": episode_id,
+        "source": "trace.jsonl",
+        "stage_count": len(stage_rows),
+        "stages": stage_rows,
+    })
     return workflow
 
 

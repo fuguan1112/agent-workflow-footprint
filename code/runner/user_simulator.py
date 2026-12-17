@@ -16,7 +16,7 @@ import time
 import urllib.error
 import urllib.request
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeGuard
 
 GATE_MODES = ("auto", "scripted_user", "llm_user", "human")
 ARTIFACT_CHECK_TYPES = (
@@ -86,7 +86,7 @@ def resolve_policy(policy_id: str) -> dict[str, Any]:
     return policy
 
 
-def _is_number(value: Any) -> bool:
+def _is_number(value: Any) -> TypeGuard[int | float]:
     return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 

@@ -11,8 +11,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location("s9_go_nogo_script", ROOT / "scripts" / "s9_go_nogo.py")
+assert spec is not None and spec.loader is not None
 s9 = importlib.util.module_from_spec(spec)
-assert spec.loader is not None
 sys.modules[spec.name] = s9
 spec.loader.exec_module(s9)
 

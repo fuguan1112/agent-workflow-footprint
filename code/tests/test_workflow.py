@@ -1,4 +1,4 @@
-"""Tests for workflow.json / load.csv export and show_workflow."""
+"""Tests for workflow.json / load.csv / split JSON load files and show_workflow."""
 
 from __future__ import annotations
 
@@ -15,15 +15,18 @@ from unittest.mock import patch
 
 from runner.orchestrator import run_episode
 from runner.planner import Planner
-from runner.workflow import LOAD_COLUMNS, build_workflow, load_csv_rows, write_workflow
+from runner.workflow import (
+    LOAD_COLUMNS, REQUEST_FIELDS, STAGE_FIELDS, TOOL_FIELDS,
+    build_workflow, load_csv_rows, write_workflow,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 
 spec = importlib.util.spec_from_file_location(
     "show_workflow_script", ROOT / "scripts" / "show_workflow.py",
 )
+assert spec is not None and spec.loader is not None
 show_workflow = importlib.util.module_from_spec(spec)
-assert spec.loader is not None
 spec.loader.exec_module(show_workflow)
 
 
@@ -38,6 +41,13 @@ def working_dir(name: str):
         shutil.rmtree(path, ignore_errors=True)
 
 
+def read_csv(path: Path) -> tuple[list[str] | None, list[dict[str, str]]]:
+    with path.open(encoding="utf-8", newline="") as fh:
+        reader = csv.DictReader(fh)
+        fieldnames = reader.fieldnames
+        return list(fieldnames) if fieldnames is not None else None, list(reader)
+
+
 def write_trace(run_dir: Path, events: list[dict]) -> None:
     run_dir.mkdir(parents=True, exist_ok=True)
     lines = [json.dumps(event, ensure_ascii=False) for event in events]
@@ -49,7 +59,9 @@ def scripted_events() -> list[dict]:
         {"ts": "2026-12-15T10:00:00+0800", "seq": 1, "type": "episode_start",
          "episode_id": "synthetic-scripted", "task_id": "synthetic-task",
          "agent_kind": "scripted", "model": None, "tool_profile": "oracle",
-         "tools_count": 4, "gate_mode": "scripted_user", "gate_simulated": True},
+         "tools_count": 4, "tools_core": ["stage.mark", "python.local", "gate.request"],
+         "tools_distractors": [],
+         "gate_mode": "scripted_user", "gate_simulated": True},
         {"ts": "2026-12-15T10:00:00+0800", "seq": 2, "type": "plan",
          "node_id": "plan-1", "step_id": 1, "payload": ["start", "run", "gate", "submit"],
          "latency_ms": 0.1, "status": "ok"},
@@ -91,7 +103,8 @@ def llm_events() -> list[dict]:
     return [
         {"ts": "2026-12-15T10:00:00+0800", "seq": 1, "type": "episode_start",
          "episode_id": "synthetic-llm", "task_id": "synthetic-task",
-         "agent_kind": "openai", "model": "deepseek-flash"},
+         "agent_kind": "openai", "model": "deepseek-flash",
+         "tools_core": ["filesystem.mcp"], "tools_distractors": []},
         {"ts": "2026-12-15T10:00:00+0800", "seq": 2, "type": "plan",
          "node_id": "plan-1", "step_id": 0, "latency_ms": 10.0, "status": "ok",
          "planner_model": "deepseek-chat", "usage": usage},
@@ -216,6 +229,76 @@ class WorkflowBuilderTests(unittest.TestCase):
             plan_row = next(row for row in csv_rows if row["node_id"] == "plan-1")
             self.assertEqual(plan_row["tool"], "")
             self.assertEqual(plan_row["gate_simulated"], "")
+            for name in ("requests.json", "tools.json", "stages.json"):
+                self.assertTrue((tmp / name).is_file())
+            for name in ("requests.csv", "tools.csv", "stages.csv"):
+                self.assertFalse((tmp / name).exists())
+            requests_doc = json.loads((tmp / "requests.json").read_text(encoding="utf-8"))
+            self.assertEqual(requests_doc, {
+                "schema_version": "load.requests.v1",
+                "episode_id": "synthetic-scripted",
+                "source": "trace.jsonl",
+                "request_count": 0,
+                "requests": [],
+            })
+            tools_doc = json.loads((tmp / "tools.json").read_text(encoding="utf-8"))
+            self.assertEqual(tools_doc["schema_version"], "load.tools.v1")
+            self.assertEqual(tools_doc["episode_id"], "synthetic-scripted")
+            self.assertEqual(tools_doc["tool_call_count"], 3)
+            tool_rows = tools_doc["tool_calls"]
+            self.assertEqual(list(tool_rows[0]), TOOL_FIELDS)
+            self.assertEqual([row["tool"] for row in tool_rows],
+                             ["stage.mark", "python.local", "gate.request"])
+            self.assertTrue(all(row["tool_role"] == "core" for row in tool_rows))
+            python_row = tool_rows[1]
+            self.assertEqual(python_row["stage"], "analysis")
+            self.assertIs(python_row["mock"], False)
+            self.assertEqual(python_row["client_cpu_ms"], 15.0)
+            gate_row = tool_rows[2]
+            self.assertEqual(gate_row["wait_ms"], 10.0)
+            self.assertEqual(gate_row["active_ms"], 2.0)
+            stages_doc = json.loads((tmp / "stages.json").read_text(encoding="utf-8"))
+            self.assertEqual(stages_doc["schema_version"], "load.stages.v1")
+            self.assertEqual(stages_doc["stage_count"], 1)
+            self.assertEqual(list(stages_doc["stages"][0]), STAGE_FIELDS)
+            self.assertEqual(stages_doc["stages"], [{
+                "stage": "analysis", "status": "closed",
+                "start_seq": 4, "end_seq": 6, "start_step_id": 3,
+                "end_step_id": 5, "start_ts": "2026-12-15T10:00:00+0800",
+                "end_ts": "2026-12-15T10:00:00+0800", "duration_ms": 20.0, "note": None,
+            }])
+
+    def test_split_json_load_files_for_llm_run(self) -> None:
+        with working_dir(self._testMethodName) as tmp:
+            write_trace(tmp, llm_events())
+            write_workflow(tmp)
+            requests_doc = json.loads((tmp / "requests.json").read_text(encoding="utf-8"))
+            tools_doc = json.loads((tmp / "tools.json").read_text(encoding="utf-8"))
+        request_rows = requests_doc["requests"]
+        tool_rows = tools_doc["tool_calls"]
+        self.assertEqual(requests_doc["request_count"], 2)
+        self.assertEqual(len(request_rows), 2)
+        self.assertEqual(list(request_rows[0]), REQUEST_FIELDS)
+        plan_row, exec_row = request_rows
+        self.assertEqual(plan_row["request_index"], 1)
+        self.assertEqual(plan_row["node_id"], "l0")
+        self.assertEqual(plan_row["stage"], "plan")
+        self.assertEqual(plan_row["phase"], "plan")
+        self.assertEqual(plan_row["prompt_tokens"], 100)
+        self.assertEqual(plan_row["completion_tokens"], 200)
+        self.assertEqual(plan_row["total_tokens"], 300)
+        self.assertEqual(exec_row["request_index"], 2)
+        self.assertEqual(exec_row["node_id"], "l1")
+        self.assertIsNone(exec_row["stage"])
+        self.assertEqual(exec_row["prompt_tokens"], 80)
+        self.assertEqual(exec_row["cached_tokens"], 60)
+        self.assertEqual(exec_row["cache_miss_tokens"], 20)
+        self.assertEqual(exec_row["cache_hit_ratio"], 0.75)
+        self.assertEqual(exec_row["tools_count"], 20)
+        self.assertEqual(exec_row["schema_chars"], 5901)
+        self.assertEqual(len(tool_rows), 1)
+        self.assertEqual(tool_rows[0]["tool"], "filesystem.mcp")
+        self.assertEqual(tool_rows[0]["tool_role"], "core")
 
 
 class ShowWorkflowTests(unittest.TestCase):
@@ -298,8 +381,14 @@ class OrchestratorWorkflowTests(unittest.TestCase):
             result = run_episode(str(episode_path), runs_dir, force=True)
             self.assertEqual(result["eval"]["status"], "pass", result["eval"].get("checks"))
             run_dir = runs_dir / "workflow-test-001-scripted"
+            self.assertTrue((run_dir / "trace.jsonl").is_file())
             self.assertTrue((run_dir / "workflow.json").is_file())
             self.assertTrue((run_dir / "load.csv").is_file())
+            for name in ("requests.json", "tools.json", "stages.json"):
+                self.assertEqual((run_dir / name).parent, (run_dir / "trace.jsonl").parent)
+                self.assertTrue((run_dir / name).is_file())
+            for name in ("requests.csv", "tools.csv", "stages.csv"):
+                self.assertFalse((run_dir / name).exists())
             workflow = json.loads((run_dir / "workflow.json").read_text(encoding="utf-8"))
             self.assertEqual(workflow["summary"]["eval_status"], "pass")
             kinds = workflow["summary"]["kind_counts"]
@@ -314,6 +403,28 @@ class OrchestratorWorkflowTests(unittest.TestCase):
             with (run_dir / "load.csv").open(encoding="utf-8", newline="") as fh:
                 rows = list(csv.DictReader(fh))
             self.assertEqual(len(rows), len(workflow["nodes"]))
+            requests_doc = json.loads((run_dir / "requests.json").read_text(encoding="utf-8"))
+            self.assertEqual(requests_doc["episode_id"], "workflow-test-001-scripted")
+            self.assertEqual(requests_doc["request_count"], 0)
+            self.assertEqual(requests_doc["requests"], [])
+            tools_doc = json.loads((run_dir / "tools.json").read_text(encoding="utf-8"))
+            self.assertEqual(tools_doc["episode_id"], "workflow-test-001-scripted")
+            tool_rows = tools_doc["tool_calls"]
+            self.assertEqual(tools_doc["tool_call_count"], len(tool_rows))
+            self.assertEqual(len(tool_rows), 4)
+            self.assertEqual([row["tool"] for row in tool_rows], [
+                "stage.mark", "python.local", "gate.request", "stage.mark",
+            ])
+            gate_row = next(row for row in tool_rows if row["tool"] == "gate.request")
+            self.assertIsInstance(gate_row["wait_ms"], (int, float))
+            self.assertEqual(gate_row["stage"], "analysis")
+            stages_doc = json.loads((run_dir / "stages.json").read_text(encoding="utf-8"))
+            self.assertEqual(stages_doc["stage_count"], 1)
+            stage_rows = stages_doc["stages"]
+            self.assertEqual(len(stage_rows), 1)
+            self.assertEqual(stage_rows[0]["stage"], "analysis")
+            self.assertEqual(stage_rows[0]["start_step_id"], 2)
+            self.assertEqual(stage_rows[0]["end_step_id"], 5)
 
 
 class PlannerDefaultTests(unittest.TestCase):

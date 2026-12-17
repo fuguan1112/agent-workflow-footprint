@@ -406,7 +406,11 @@ def build_report(details: list[dict[str, Any]], runs_root: Path = RUNS_ROOT, pat
             "tools_count_mean": _mean(_num(row["tools_count"]) for row in group),
         }
     gate_rows = [row for row in rows if row.get("gate_mode") == "scripted_user"]
-    gate_waits = [_num(row.get("gate_wait_ms")) for row in gate_rows if _num(row.get("gate_wait_ms")) is not None]
+    gate_waits: list[float] = []
+    for row in gate_rows:
+        wait = _num(row.get("gate_wait_ms"))
+        if wait is not None:
+            gate_waits.append(wait)
     gate_summary = {
         "scripted_user_runs": len(gate_rows),
         "nonzero_wait_runs": sum(1 for v in gate_waits if v and v > 0),

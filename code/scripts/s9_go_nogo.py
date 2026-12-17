@@ -88,7 +88,11 @@ def analyze_workflow(report: dict[str, Any]) -> dict[str, Any]:
     top3_coverage = top3 / total_rework if total_rework else None
     gate_runs = [r for r in valid if r.get("gate_simulated") is True]
     nonzero_gate = [r.get("run_id") for r in gate_runs if (_num(r.get("gate_wait_ms")) or 0.0) > 0]
-    gate_waits = [_num(r.get("gate_wait_ms")) for r in gate_runs if _num(r.get("gate_wait_ms")) is not None]
+    gate_waits: list[float] = []
+    for r in gate_runs:
+        wait = _num(r.get("gate_wait_ms"))
+        if wait is not None:
+            gate_waits.append(wait)
     gate_mean = sum(gate_waits) / len(gate_waits) if gate_waits else None
     checks = {
         "deviation_ratio_ge_0_6": deviation_ratio is not None and deviation_ratio >= 0.6,

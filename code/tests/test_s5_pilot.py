@@ -23,8 +23,8 @@ def episode_file_for(task_id: str, profile: str) -> str:
 spec = importlib.util.spec_from_file_location(
     "probe_tool_differential", CODE_ROOT / "scripts" / "probe_tool_differential.py",
 )
+assert spec is not None and spec.loader is not None
 probe_tool_differential = importlib.util.module_from_spec(spec)
-assert spec.loader is not None
 spec.loader.exec_module(probe_tool_differential)
 
 

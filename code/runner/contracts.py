@@ -197,7 +197,7 @@ def validate_task(task: Any, *, source: str | Path | None = None) -> dict[str, A
     _need(_non_empty_str(version), f"{where}.version must be a non-empty string")
 
     tools = task.get("tools")
-    _need(isinstance(tools, list) and tools, f"{where}.tools must be a non-empty array")
+    _need(isinstance(tools, list) and bool(tools), f"{where}.tools must be a non-empty array")
     _need(
         all(_non_empty_str(name) for name in tools),
         f"{where}.tools entries must be non-empty strings",
@@ -283,7 +283,7 @@ def validate_episode(episode: Any, *, source: str | Path | None = None) -> dict[
         _need(isinstance(agent["stream"], bool), f"{where}.agent.stream must be boolean")
 
     tools = episode.get("tools")
-    _need(isinstance(tools, list) and tools, f"{where}.tools must be a non-empty array")
+    _need(isinstance(tools, list) and bool(tools), f"{where}.tools must be a non-empty array")
     _need(
         all(_non_empty_str(name) for name in tools),
         f"{where}.tools entries must be non-empty strings",

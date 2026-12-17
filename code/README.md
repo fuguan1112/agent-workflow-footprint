@@ -181,7 +181,10 @@ runs/fs-001-scripted-01/
   eval.json         # 判分结果 + stage_summary
   run_meta.json     # host_id/host_role/env_hash/tools/limits/tokens/plan_tokens/exec_tokens/llm_calls/network_rtt/git_commit/stage_summary/error
   workflow.json     # 从 trace 导出的执行图（节点/边/关键路径/阶段/门等待）
-  load.csv          # 每节点一行的 token/延迟/缓存/字节/沙箱资源表
+  load.csv          # 兼容宽表：每节点一行（原 39 列）
+  requests.json     # 请求级负载 JSON：每次 llm_call 一条（不含 messages）
+  tools.json        # 工具级负载 JSON：每次 tool_call 一条（角色/等待/资源）
+  stages.json       # 阶段级负载 JSON：每个 stage 一条（起止 seq/step、duration）
 ```
 
 `trace.jsonl` 的 `tool_call` 节点带：`latency_ms`、`bytes_in/out`、`cpu_pct`、`rss_mb`、
@@ -214,8 +217,10 @@ runs/fs-001-scripted-01/
 
 ## 查看执行工作流
 
-`workflow.json` 和 `load.csv` 由 `runner/workflow.py` 从 `trace.jsonl` 构建（`workflow.v1`）；
-`run_episode` 结束时自动写出，也可对旧 run 重建：
+`workflow.json`、兼容宽表 `load.csv` 与分文件 JSON 负载表 `requests.json` / `tools.json` /
+`stages.json` 由 `runner/workflow.py` 从 `trace.jsonl` 构建（`workflow.v1`）；全部写入同一
+episode 的 `trace.jsonl` 所在目录（即 `trace.jsonl` 的同级文件）。`run_episode` 结束时自动写出，
+也可对旧 run 原地重建：
 
 ```powershell
 .venv\Scripts\python.exe scripts\show_workflow.py runs\<episode>
@@ -226,6 +231,14 @@ runs/fs-001-scripted-01/
 `workflow.json` 节点类型为 plan / llm_call / tool_call / gate_wait / submit；阶段区间在
 `derived.stage_spans`，门等待单独成节点且 gate.request 工具节点 `active_ms` 扣除等待，
 避免关键路径双算。
+
+分文件负载 JSON（每个文件顶层含 `schema_version`、`episode_id`、`source`、计数和记录数组；
+数字/布尔/`null` 保持原生 JSON 类型，`indent=2`，直接可读，也可用 Python 跨 run 汇总）：
+
+- `requests.json`：顶层 `requests`（`request_count` 条），每次 `llm_call` 一条（含 planner 请求），保留 token/缓存/TTFT/上下文增量/工具声明等请求级字段，不写 `messages`；
+- `tools.json`：顶层 `tool_calls`（`tool_call_count` 条），每次 `tool_call` 一条，含 `tool_role`（由 `episode_start` 的 `tools_core`/`tools_distractors` 推导）、`mock`（`exec_mode=mock_local`）、等待与 `active_ms`、字节与资源字段；
+- `stages.json`：顶层 `stages`（`stage_count` 条），每个 stage 一条，含起止 seq/step、时间戳与 `duration_ms`；
+- `load.csv`：保留为每节点一行的兼容宽表（39 列）。
 
 ## 分析报告与 S9
 
