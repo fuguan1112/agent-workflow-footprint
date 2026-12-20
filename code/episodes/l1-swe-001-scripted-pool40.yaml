@@ -6,6 +6,7 @@
     "script": "episodes/l1-swe-001.script.json"
   },
   "tool_profile": "pool40",
+  "gate_mode": "scripted_user",
   "limits": {
     "max_steps": 40,
     "max_tool_calls": 60,

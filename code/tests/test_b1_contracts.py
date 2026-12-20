@@ -179,6 +179,7 @@ class B1ContractTest(unittest.TestCase):
             "agent": {"kind": "openai", "model": "fake"},
             "planner": {"enabled": True, "provider": "fake", "model": "fake-planner"},
             "tools": ["fs"],
+            "tool_profile": "oracle",
             "limits": {"max_steps": 4, "max_tool_calls": 2},
         }
         episode_path = self.root / "episode.yaml"

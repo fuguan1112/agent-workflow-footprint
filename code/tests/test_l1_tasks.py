@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import unittest
 import zipfile
@@ -30,7 +31,7 @@ def budget(steps: int, tool_calls: int, tokens: int, usd: float) -> dict:
 
 
 PENGUINS_BUDGET = budget(80, 100, 1200000, 0.6)
-RESEARCH_BUDGET = budget(60, 80, 800000, 0.4)
+RESEARCH_BUDGET = budget(60, 80, 1000000, 0.4)
 SWE_BUDGET = budget(60, 80, 400000, 0.2)
 
 
@@ -79,6 +80,25 @@ class L1TaskFixtureTests(unittest.TestCase):
                     ):
                         self.assertTrue((source / required).is_file(), f"{task_id}: {required} missing")
                     self.assertEqual(len(task["tools"]), 4)
+
+    def test_file_sha256_checks_match_initial_state(self) -> None:
+        checked = 0
+        for task_id in TASKS:
+            task_path = CODE_ROOT / "tasks" / task_id / "task.json"
+            task = json.loads(task_path.read_text(encoding="utf-8"))
+            source = Path(task["initial_state"]["source"])
+            if not source.is_absolute():
+                source = CODE_ROOT / source
+            for check in task.get("success_check") or []:
+                if check.get("type") != "file_sha256":
+                    continue
+                with self.subTest(task_id=task_id, path=check["path"]):
+                    target = source / str(check["path"])
+                    self.assertTrue(target.is_file(), f"{task_id}: {check['path']} missing")
+                    actual = hashlib.sha256(target.read_bytes()).hexdigest()
+                    self.assertEqual(actual, check["sha256"])
+                    checked += 1
+        self.assertGreaterEqual(checked, 19)
 
 
 if __name__ == "__main__":

@@ -7,9 +7,14 @@ Example:
 from __future__ import annotations
 
 import argparse
-import json
-from datetime import datetime, timezone
+import sys
 from pathlib import Path
+
+CODE_ROOT = Path(__file__).resolve().parents[1]
+if str(CODE_ROOT) not in sys.path:
+    sys.path.insert(0, str(CODE_ROOT))
+
+from runner.human_gate import decision_path, write_decision
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -17,22 +22,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("run_dir", help="episode run directory, e.g. runs/<episode>")
     parser.add_argument("--gate-id", default="pi_review")
     parser.add_argument("--decision", choices=("approve", "reject", "edit"), required=True)
-    parser.add_argument("--by", default="operator")
+    parser.add_argument("--by", default="operator", help="anonymous approver id, e.g. H1")
     parser.add_argument("--note", default="")
     args = parser.parse_args(argv)
 
-    gate = Path(args.run_dir).resolve() / "workspace" / "gates" / f"{args.gate_id}.json"
-    gate.parent.mkdir(parents=True, exist_ok=True)
-    payload = {
-        "gate_id": args.gate_id,
-        "decision": args.decision,
-        "by": args.by,
-        "note": args.note,
-        "decided_at": datetime.now(timezone.utc).isoformat(),
-    }
-    tmp = gate.with_suffix(gate.suffix + ".tmp")
-    tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    tmp.replace(gate)
+    try:
+        write_decision(args.run_dir, args.gate_id, args.decision, args.by, args.note)
+        gate = decision_path(args.run_dir, args.gate_id)
+    except ValueError as exc:
+        parser.error(str(exc))
     print(gate)
     return 0
 

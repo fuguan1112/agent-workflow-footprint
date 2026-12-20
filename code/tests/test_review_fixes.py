@@ -71,6 +71,7 @@ def _fixture(
         "task": str(task),
         "agent": agent or {"kind": "scripted", "script": str(script)},
         "tools": ["fs"],
+        "tool_profile": "oracle",
         "limits": {
             "max_steps": max_steps,
             "max_tool_calls": max_tool_calls,

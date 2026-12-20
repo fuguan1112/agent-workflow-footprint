@@ -91,7 +91,7 @@ def _check_planner(planner: Any, where: str) -> None:
 
 
 def _check_gate(episode: dict[str, Any], where: str) -> None:
-    gate_mode = episode.get("gate_mode", "scripted_user")
+    gate_mode = episode.get("gate_mode", "llm_user")
     _need(
         isinstance(gate_mode, str) and gate_mode in GATE_MODES,
         f"{where}.gate_mode must be one of auto/scripted_user/llm_user/human",
@@ -327,7 +327,7 @@ def validate_episode(episode: Any, *, source: str | Path | None = None) -> dict[
                 f"{where}.sampling.hz must be in (0, 200]",
             )
 
-    gate_mode = episode.get("gate_mode", "scripted_user")
+    gate_mode = episode.get("gate_mode", "llm_user")
     _need(
         isinstance(gate_mode, str) and gate_mode in GATE_MODES,
         f"{where}.gate_mode must be one of {'/'.join(GATE_MODES)}",

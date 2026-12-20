@@ -449,6 +449,8 @@ def _build_nodes(
             node["status"] = "timeout" if event.get("timed_out") else (decision or "decided")
             node["timed_out"] = bool(event.get("timed_out", False))
             node["by"] = event.get("by")
+            node["note"] = event.get("note")
+            node["decided_at"] = event.get("decided_at")
             node["approve_if_ok"] = event.get("approve_if_ok")
             node["revision_count_after_reject"] = _int(event.get("revision_count_after_reject"))
             node["request_index"] = _int(event.get("request_index"))

@@ -197,6 +197,7 @@ class StageEpisodeTest(unittest.TestCase):
                 "agent": {"kind": "scripted", "script": str(script_path)},
                 "limits": {"max_steps": 10, "max_tool_calls": 10, "max_tokens": 0, "max_usd": 0.0},
                 "tools": ["stage.mark", "python.local"],
+                "tool_profile": "oracle",
                 "seed": 0,
                 "parallelism": 1,
             }

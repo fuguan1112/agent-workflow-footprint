@@ -37,9 +37,9 @@ PLANNER_MODEL = "deepseek-chat"
 
 LIMITS_BY_TASK = {
     "l1-penguins-001": {"max_steps": 80, "max_tool_calls": 100, "max_tokens": 1200000},
-    "l1-iris-001": {"max_steps": 60, "max_tool_calls": 80, "max_tokens": 800000},
-    "l1-wine-001": {"max_steps": 60, "max_tool_calls": 80, "max_tokens": 800000},
-    "l1-gapminder-001": {"max_steps": 60, "max_tool_calls": 80, "max_tokens": 800000},
+    "l1-iris-001": {"max_steps": 60, "max_tool_calls": 80, "max_tokens": 1000000},
+    "l1-wine-001": {"max_steps": 60, "max_tool_calls": 80, "max_tokens": 1000000},
+    "l1-gapminder-001": {"max_steps": 60, "max_tool_calls": 80, "max_tokens": 1000000},
     "l1-swe-001": {"max_steps": 60, "max_tool_calls": 80, "max_tokens": 400000},
     "l1-swe-002": {"max_steps": 60, "max_tool_calls": 80, "max_tokens": 400000},
     "l1-swe-003": {"max_steps": 60, "max_tool_calls": 80, "max_tokens": 400000},

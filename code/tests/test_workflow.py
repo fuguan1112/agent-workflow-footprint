@@ -373,6 +373,7 @@ class OrchestratorWorkflowTests(unittest.TestCase):
                 "agent": {"kind": "scripted", "script": str(script_path)},
                 "limits": {"max_steps": 10, "max_tool_calls": 10, "max_tokens": 0},
                 "tools": task["tools"], "seed": 0, "parallelism": 1,
+                "tool_profile": "oracle",
                 "gate_mode": "scripted_user", "gate_policy_id": "lenient",
             }
             episode_path = tmp / "episode.json"

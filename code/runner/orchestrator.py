@@ -173,7 +173,7 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
     if corpus_tools is None:
         corpus_tools = []
     tool_profile = str(
-        episode.get("tool_profile") or task.get("tool_profile") or "oracle"
+        episode.get("tool_profile") or task.get("tool_profile") or "pool40"
     )
     if tool_profile not in PROFILES:
         raise ValueError(f"unknown tool profile: {tool_profile!r}")
@@ -219,7 +219,7 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
     trace = TraceWriter(run_dir, episode_id)
     ehash = env_hash()
     seed = int(episode.get("seed", task.get("seed", 0)) or 0)
-    gate_mode = str(episode.get("gate_mode") or "scripted_user")
+    gate_mode = str(episode.get("gate_mode") or "llm_user")
     gate_policy_id: str | None = episode.get("gate_policy_id")
     gate_policy: dict[str, Any] | None = None
     gate_policy_version: str | None = None
@@ -711,7 +711,8 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
                         "revision_count_after_reject", "gate_decision_file",
                         "gate_source", "planned_delay_ms", "request_index",
                         "approve_if_ok", "prompt_sha256", "llm_model",
-                        "llm_temperature",
+                        "llm_temperature", "gate_decided_by", "gate_note",
+                        "gate_decided_at", "timed_out",
                     ):
                         tool_event[key] = obs.meta.get(key)
                 trace.write(tool_event)
@@ -775,6 +776,8 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
                         ),
                         "timed_out": bool(gate_payload.get("timed_out", False)),
                         "by": gate_payload.get("by"),
+                        "note": gate_payload.get("note"),
+                        "decided_at": gate_payload.get("decided_at"),
                         "gate_mode": gate_payload.get("gate_mode", gate_meta.get("gate_mode", gate_mode)),
                         "gate_actor": gate_payload.get("gate_actor", gate_meta.get("gate_actor", gate_actor)),
                         "gate_policy_id": gate_payload.get(
@@ -804,6 +807,9 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
                             "gate_decision_file", gate_meta.get("gate_decision_file")
                         ),
                         "gate_source": gate_meta.get("gate_source"),
+                        "gate_decided_by": gate_payload.get("by", gate_meta.get("gate_decided_by")),
+                        "gate_note": gate_payload.get("note", gate_meta.get("gate_note")),
+                        "gate_decided_at": gate_payload.get("decided_at", gate_meta.get("gate_decided_at")),
                         "error": obs.error,
                         "status": obs.status,
                     })

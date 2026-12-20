@@ -64,6 +64,7 @@ def _fixture(
         "task": str(task),
         "agent": agent or {"kind": "scripted", "script": str(script)},
         "tools": ["fs"],
+        "tool_profile": "oracle",
         "limits": limits or {},
     }
     if pricing is not None:

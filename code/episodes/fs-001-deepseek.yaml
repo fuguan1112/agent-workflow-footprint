@@ -8,6 +8,8 @@
     "api_key_env": "DEEPSEEK_API_KEY",
     "temperature": 0.2
   },
+  "tool_profile": "oracle",
+  "gate_mode": "scripted_user",
   "limits": {
     "max_steps": 12,
     "max_tool_calls": 8,

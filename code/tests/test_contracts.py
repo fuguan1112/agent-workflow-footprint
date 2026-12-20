@@ -140,6 +140,7 @@ def _fixture(
         "agent": {"kind": "scripted", "script": str(script)},
         "limits": {"max_steps": max_steps, "max_tool_calls": max_tool_calls, "max_usd": max_usd},
         "tools": ["fs"],
+        "tool_profile": "oracle",
     }
     if pricing is not None:
         episode_data["pricing"] = pricing

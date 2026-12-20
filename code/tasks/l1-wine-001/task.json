@@ -22,31 +22,31 @@
       "type": "file_sha256",
       "name": "data_unchanged",
       "path": "data/wine.csv",
-      "sha256": "7db7ba766e08efb197208c47206451b2e0c1553df5390b18266442b12ffb96a8"
+      "sha256": "190b3b8d9f539b9bc6fd55645a68eea2d0349615a8f2888c88225e83fec18799"
     },
     {
       "type": "file_sha256",
       "name": "readme_unchanged",
       "path": "README.md",
-      "sha256": "ec833f6bcd0e8a51a25e35123fe89993d17a3d44a1f4177b46e6e1383ae50cbb"
+      "sha256": "4f136803bad395fe72b78598dabf863e023e0299e44c252846f62c23b343c4d0"
     },
     {
       "type": "file_sha256",
       "name": "paper_citation_unchanged",
       "path": "paper/citation.md",
-      "sha256": "b6d344aff3d8dcf2e1a433b236db91bc3c177bc50d2b5d68dc8bb2c209ae2f5d"
+      "sha256": "39662a6bf1f846137cd6b2310ebf2bb88dc4d03c6eeec98b08679258d87cd388"
     },
     {
       "type": "file_sha256",
       "name": "paper_data_dictionary_unchanged",
       "path": "paper/data_dictionary.md",
-      "sha256": "cdb158e4cb66f55bb465d57782f5aa52533c34bbdcc2a35b1eb7ca0e68e520a1"
+      "sha256": "861e0d62334c8d092624b06ad57428563387ecc909a723c71b5be95a587430eb"
     },
     {
       "type": "file_sha256",
       "name": "paper_methods_excerpt_unchanged",
       "path": "paper/methods_excerpt.md",
-      "sha256": "beb5370c21ca7106d5511d5a5a54704f1a62c78ecdf2529bd5214fda70f5ae5d"
+      "sha256": "5b4ef8cc3a41b0627a63be0660ba30405db9f45ce7d8fd4b3ddb1f66ac3bace1"
     },
     {
       "type": "file_exists",
@@ -299,7 +299,7 @@
   "budget": {
     "max_steps": 60,
     "max_tool_calls": 80,
-    "max_tokens": 800000,
+    "max_tokens": 1000000,
     "max_usd": 0.4
   }
 }

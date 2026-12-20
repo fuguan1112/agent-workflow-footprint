@@ -18,6 +18,8 @@
     "max_tokens": 100000,
     "timeout_s": 120
   },
+  "tool_profile": "oracle",
+  "gate_mode": "scripted_user",
   "limits": {
     "max_steps": 20,
     "max_tool_calls": 25,

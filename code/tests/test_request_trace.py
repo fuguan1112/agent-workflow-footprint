@@ -209,6 +209,7 @@ def _fixture(root: Path, *, agent: dict, planner: dict | None = None) -> tuple[P
         "task": str(task),
         "agent": agent,
         "tools": ["fs"],
+        "tool_profile": "oracle",
         "limits": {"max_steps": 6, "max_tool_calls": 6, "max_usd": 0},
     }
     if planner is not None:

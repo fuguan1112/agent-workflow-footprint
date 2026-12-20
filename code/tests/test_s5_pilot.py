@@ -46,7 +46,7 @@ class S5ScriptedEpisodeTests(unittest.TestCase):
                     episode = json.loads(episode_path.read_text(encoding="utf-8"))
                     self.assertEqual(episode["episode_id"], episode_id)
                     self.assertEqual(episode["task"], f"tasks/{task_id}/task.json")
-                    self.assertEqual(episode.get("tool_profile", "oracle"), profile)
+                    self.assertEqual(episode["tool_profile"], profile)
                     self.assertEqual(episode["tools"], task["tools"])
                     self.assertEqual(episode["agent"]["kind"], "scripted")
                     script_path = CODE_ROOT / "episodes" / Path(episode["agent"]["script"]).name
