@@ -112,7 +112,7 @@ episode 的 `host` 配置；在 AutoDL 上跑时设成 `cloud_vm`，资源字段
 
 S6.5 用小样本真实模型 + 真实人工审批，校准模拟用户的拒绝率与返工量；不进入 S6 主矩阵。
 
-状态（2026-12-21）：S6.5 已按用户范围关闭，不再追加真人样本；5 条 run / 9 次决定与 `human_gate_log.json` 保留为描述性校准结果，`simulated_user_credibility` 的 fail 作为已知局限保留，不据此扩展任务族。
+状态（2026-12-21 验收收尾）：12 条 S6.5 人工门 run 已补齐：10 pass / 1 fail / 1 error；2 条非 pass 是 2026-12-17 在 SHA/预算修复前跑出的 iris 旧 run（iris H1-01 旧 SHA 合同致 fail，按当前合同重评 pass 但历史状态仍 fail；iris H2-01 在 800k 预算耗尽 837,485 tokens，现为 1M 未重跑）。12 条 run 共 23 次人工门决定：13 approve / 4 reject / 6 edit，无超时，平均等待 68.76 s（最大 303.37 s）；`human_gate_log.json` 完整（12 runs/23 gates/23 decisions，拒绝率 0.1739）。4 次 reject 分别触发返工 333,348 / 592,113 / 421,610 / 204,191 tokens（12 条 run 人均 129,271.83）；`simulated_user_credibility` 仍 fail（两种模拟模式拒绝后人均返工 0，返工比值不可计算；edit 未计入返工），按现状收尾并作为已知局限保留，不据此扩展任务族。
 
 ```powershell
 # 生成 2 题 × 2 位匿名审批者(H1/H2) × 3 次 = 12 条配置（已生成可直接用 --force 重建）
@@ -276,7 +276,7 @@ episode 的 `trace.jsonl` 所在目录（即 `trace.jsonl` 的同级文件）。
 .venv\Scripts\python.exe scripts\s9_go_nogo.py
 ```
 
-`pilot_report.py` 扫描 `runs/l1-*-pilot-s*-*`，写 `runs/analysis/pilot_report.json` / `.md` 与 4 张 SVG（计划 vs 执行、阶段瀑布+门等待、返工/偏离、阶段与请求负载）；`s9_go_nogo.py` 读取该报告、最新校准与差分探针报告，以及 `runs/analysis/s8_replay_report.json`（若存在），按 6 条判据（原 5 条 + `s8_engine_replay`）写 `runs/analysis/s9_go_nogo.json` / `.md`。当前决策为 `no_go_fix_measurement`：`simulated_user_credibility` 为 `fail`（`collect_human_gate_log.py` 已生成 `runs/analysis/human_gate_log.json`，5 条人工 run 中 4 条可用；penguins 人类人均 `rework_tokens` 140,536.67，而 `scripted_user`/`llm_user` 均为 0，`rework_tokens_ratio` 无法计算；iris 单条可比）；`tool_utilization` 为 `pass_with_warning`（pool20 干扰工具调用 9/426 = 2.11% < 5%）；`s8_engine_replay` 为 `pass`（S8 报告完整；缺失时为 `not_checked`，不完整时为 `fail`）；`workflow_signal`、`calibration_signal`、`capability_load_separation` 为 `pass`；`scope_skipped` 为空。样本小，仅作描述性核对。
+`pilot_report.py` 扫描 `runs/l1-*-pilot-s*-*`，写 `runs/analysis/pilot_report.json` / `.md` 与 4 张 SVG（计划 vs 执行、阶段瀑布+门等待、返工/偏离、阶段与请求负载）；`s9_go_nogo.py` 读取该报告、最新校准与差分探针报告，以及 `runs/analysis/s8_replay_report.json`（若存在），按 6 条判据（原 5 条 + `s8_engine_replay`）写 `runs/analysis/s9_go_nogo.json` / `.md`。当前决策为 `no_go_fix_measurement`：`simulated_user_credibility` 为 `fail`（`collect_human_gate_log.py` 已生成 `runs/analysis/human_gate_log.json`，12 条人工 run 中 11 条可用；human 人均 `rework_tokens` 129,271.83（penguins 104,300.17、iris 66,669.6），而 `scripted_user`/`llm_user` 均为 0，`rework_tokens_ratio` 无法计算；拒绝率差 0.1795/0.0833/0.2 均在阈值内）；`tool_utilization` 为 `pass_with_warning`（pool20 干扰工具调用 9/426 = 2.11% < 5%）；`s8_engine_replay` 为 `pass`（S8 报告完整；缺失时为 `not_checked`，不完整时为 `fail`）；`workflow_signal`、`calibration_signal`、`capability_load_separation` 为 `pass`；`scope_skipped` 为空。样本小，仅作描述性核对。
 
 ## S8 引擎侧回放
 

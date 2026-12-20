@@ -890,7 +890,9 @@ def decide(criteria: dict[str, dict[str, Any]]) -> dict[str, Any]:
         )
         if simulated.get("status") == "fail":
             notes.append(
-                "S6.5 已按用户范围关闭：不再追加真人样本，simulated_user_credibility 的 fail 保留为已知局限；在修复测量前不扩展任务族。"
+                "S6.5 12 条人工门矩阵已补齐并验收（12 runs / 23 gates / 23 decisions，13 approve / 4 reject / 6 edit，无超时，human_gate_log complete=true）；"
+                "simulated_user_credibility 仍 fail：scripted_user/llm_user 拒绝后无实际返工（人均 rework_tokens=0），返工 token 比值不可计算，属模拟用户基线测量局限；"
+                "本阶段按现状收尾，该 fail 保留为已知局限，在修复测量前不扩展任务族。"
             )
     else:
         notes.append(

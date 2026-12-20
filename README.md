@@ -311,16 +311,21 @@ excluded from success rates.
 - S7 generated `code/runs/analysis/pilot_report.json/.md` and four SVG figures
   with `scripts/pilot_report.py`.
 
-### S6.5 human-gate calibration and S8 engine replay (2026-12-20)
+### S6.5 human-gate calibration and S8 engine replay (2026-12-20; S6.5 12-run matrix completed 2026-12-21)
 
-- S6.5 ran 5 real-model human-gated episodes (penguins `s65-H1-01..03`, iris
-  `s65-H1-01` and `s65-H2-01`; `deepseek-flash` + `deepseek-chat`, oracle
-  tools). Three penguins runs passed; iris H1-01 failed on stale read-only
-  source SHA (fixed and re-evaluation passes), and iris H2-01 hit the then
-  800k budget (since raised to 1M; run not repeated). The 5 runs opened 9 human
-  gates with 6 approve / 2 reject / 1 edit, no timeout; `human_gate_log.json`
-  is complete (5 runs, 9 decisions, reject rate 0.2222). One reject led to
-  421,610 rework tokens before a later approve.
+- S6.5 completed the planned 12 real-model human-gated episodes (penguins and
+  iris `s65-{H1,H2}-01..03`; `deepseek-flash` + `deepseek-chat`, oracle
+  tools): 10 pass / 1 fail / 1 error. The two non-pass runs are the 2026-12-17
+  runs made before the SHA/budget fixes: iris H1-01 failed on stale read-only
+  source SHA (fixed; re-evaluation under the current task passes, recorded
+  status stays fail), and iris H2-01 exhausted the then 800k budget at 837,485
+  tokens (now 1M; run not repeated). All 10 runs made after the fixes passed.
+  The 12 runs opened 23 human gates with 13 approve / 4 reject / 6 edit, no
+  timeout, mean wait 68.76 s (max 303.37 s); `human_gate_log.json` is complete
+  (12 runs, 23 gates, 23 decisions, reject rate 0.1739). Four rejects led to
+  rework of 333,348 / 592,113 / 421,610 / 204,191 tokens (mean 129,271.83 per
+  run over all 12 runs); edits are logged but only post-reject rework is
+  counted, a known limitation.
 - S8 replayed 24 S6 trajectories (12 SWE + 12 science; 20 pass / 2 fail /
   2 error) and 12 S5 tool-schema groups on one RTX 4090 24GB with vLLM 0.11.0
   and Qwen2.5-7B-Instruct (`max_model_len=32768`, `max_num_seqs` 1 for traces
@@ -341,11 +346,16 @@ excluded from success rates.
   `no_go_fix_measurement`. `workflow_signal`, `calibration_signal`,
   `capability_load_separation` and `s8_engine_replay` pass; `tool_utilization`
   warns (pool20 distractor calls 9/426 = 2.11%); `simulated_user_credibility`
-  fails because penguins human runs have non-zero rework while both simulated
-  modes have zero, so the rework-token ratio is unavailable (iris is
-  comparable). `scope_skipped` is empty; small samples are descriptive only.
-- S6.5 is closed by user scope: no further human samples will be added. The
-  `simulated_user_credibility` failure is retained as a known limitation, the
+  still fails: both `scripted_user` and `llm_user` baselines have zero rework
+  tokens after a simulated reject, while human runs rework 129,271.83 tokens on
+  average (penguins 104,300.17 over 6 usable runs; iris 66,669.6 over 5), so
+  the rework-token ratio is unavailable (`rework_ratio_unavailable`) even
+  though run-level reject-rate differences are within the 0.34 threshold
+  (penguins human 0.3333 vs scripted_user 0.1538 / llm_user 0.25; iris human
+  0.2 vs 0 / 0). `scope_skipped` is empty; samples are descriptive only.
+- S6.5 is closed for this stage: the 12-run matrix is complete and accepted
+  with the failure retained as a known limitation of the simulated baselines
+  (zero post-reject rework) and of rework accounting (edits not counted). The
   S9 decision remains `no_go_fix_measurement`, and the task family is not
   expanded.
 

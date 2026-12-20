@@ -240,8 +240,9 @@ class S9HelpersTest(unittest.TestCase):
         })
         self.assertEqual(decision["decision"], "no_go_fix_measurement")
         joined = " ".join(decision["notes"])
-        self.assertIn("S6.5 已按用户范围关闭", joined)
-        self.assertIn("不再追加真人样本", joined)
+        self.assertIn("S6.5 12 条人工门矩阵已补齐并验收", joined)
+        self.assertIn("人均 rework_tokens=0", joined)
+        self.assertIn("不扩展任务族", joined)
 
     def test_separation_tool_utilization_and_decision(self) -> None:
         report = {
