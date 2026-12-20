@@ -5,7 +5,7 @@
 **Record not only what an LLM agent answered, but how it planned, what it executed, and what each node cost in time and space.**
 
 [![Python](https://img.shields.io/badge/python-3.12-blue.svg)](https://www.python.org/)
-[![Tests](https://img.shields.io/badge/tests-202%20passed-brightgreen.svg)](#quick-start)
+[![Tests](https://img.shields.io/badge/tests-242%20passed-brightgreen.svg)](#quick-start)
 [![Tasks](https://img.shields.io/badge/tasks-38-9cf.svg)](#task-families)
 [![Milestone](https://img.shields.io/badge/milestone-B1%20accepted-informational.svg)](#results)
 
@@ -143,7 +143,7 @@ Run one episode:
 .venv/Scripts/python.exe -m runner.cli run --episode episodes/customer-tickets-001-deepseek-02.yaml --force
 ```
 
-Run the test suite (202 tests):
+Run the test suite (242 tests):
 
 ```bash
 .venv/Scripts/python.exe -m unittest discover -s tests -v
@@ -309,14 +309,45 @@ excluded from success rates.
   the top 3 covering 88.37%; simulated gate waits are non-zero in 14/32 runs
   (682 ms total) and are `scripted_user` simulated waits, not human waits.
 - S7 generated `code/runs/analysis/pilot_report.json/.md` and four SVG figures
-  with `scripts/pilot_report.py`; S9 generated `code/runs/analysis/s9_go_nogo.json/.md`
-  with `scripts/s9_go_nogo.py` and decided `no_go_for_expansion_pending_checks`:
-  `workflow_signal`, `calibration_signal` and `capability_load_separation` pass;
-  `tool_utilization` warns (pool20 distractor calls 9/426 = 2.11%, below 5%);
-  `simulated_user_credibility` is not checked (S6.5 was skipped, no human sample);
-  the S6 acceptance item “no budget_exhausted” is unmet. S6.5 (human-gate
-  calibration) and S8 (GPU replay) were skipped by user scope; fix measurement
-  before expanding task families.
+  with `scripts/pilot_report.py`.
+
+### S6.5 human-gate calibration and S8 engine replay (2026-12-20)
+
+- S6.5 ran 5 real-model human-gated episodes (penguins `s65-H1-01..03`, iris
+  `s65-H1-01` and `s65-H2-01`; `deepseek-flash` + `deepseek-chat`, oracle
+  tools). Three penguins runs passed; iris H1-01 failed on stale read-only
+  source SHA (fixed and re-evaluation passes), and iris H2-01 hit the then
+  800k budget (since raised to 1M; run not repeated). The 5 runs opened 9 human
+  gates with 6 approve / 2 reject / 1 edit, no timeout; `human_gate_log.json`
+  is complete (5 runs, 9 decisions, reject rate 0.2222). One reject led to
+  421,610 rework tokens before a later approve.
+- S8 replayed 24 S6 trajectories (12 SWE + 12 science; 20 pass / 2 fail /
+  2 error) and 12 S5 tool-schema groups on one RTX 4090 24GB with vLLM 0.11.0
+  and Qwen2.5-7B-Instruct (`max_model_len=32768`, `max_num_seqs` 1 for traces
+  and 8 for pacing, prefix caching on, KV cache 123,776 tokens). All 465
+  logical trace requests are accounted for (457 ok, 6 `skipped_context_overflow`
+  on one iris run above 32768 tokens, 2 HTTP 400 errors from malformed historical
+  tool-call arguments in one wine run); all 12 groups (48 requests) and 4 pace
+  streams (92 requests) completed. Overall trace prefix hit rate was 0.93; the
+  cross-run median of warm TTFT p50 was 153.848 ms; pacing observed queueing
+  in 4/339 samples (waiting max 2). For iris, cold prompt tokens were
+  641/1731/3184 and cold TTFT 109.748/208.370/370.513 ms for oracle/pool20/pool40.
+  The report passes all 13 checks. Limitations: `max_tokens=1` approximates
+  prefill TTFT, Qwen and DeepSeek tokenizers are not directly comparable, and
+  the recorded model revision `a09a35458c702b33eeacc393d103063234e8bc28` was
+  looked up externally from Hugging Face (not recorded on the GPU host).
+- S9 now reads the S8 report and the S6.5 human-gate log and applies six
+  criteria (adding `s8_engine_replay`); its current decision is
+  `no_go_fix_measurement`. `workflow_signal`, `calibration_signal`,
+  `capability_load_separation` and `s8_engine_replay` pass; `tool_utilization`
+  warns (pool20 distractor calls 9/426 = 2.11%); `simulated_user_credibility`
+  fails because penguins human runs have non-zero rework while both simulated
+  modes have zero, so the rework-token ratio is unavailable (iris is
+  comparable). `scope_skipped` is empty; small samples are descriptive only.
+- S6.5 is closed by user scope: no further human samples will be added. The
+  `simulated_user_credibility` failure is retained as a known limitation, the
+  S9 decision remains `no_go_fix_measurement`, and the task family is not
+  expanded.
 
 ## Reproducibility rules
 

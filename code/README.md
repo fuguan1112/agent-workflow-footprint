@@ -89,12 +89,14 @@ episode 的 `host` 配置；在 AutoDL 上跑时设成 `cloud_vm`，资源字段
 - `stage.mark`：`op=start|end` + `stage`，同一 stage 名 start/end 配对；trace 写
   `stage_start` / `stage_end`，带 `stage_duration_ms`。
 - `gate.request`：人工门，四档 `gate_mode`：
-  - `scripted_user`（默认）：确定性策略决定 `lenient` / `strict` / `random`（或 episode 内自定义 `gate_policy`），按 `approve_if`（`checks` / `stages`）、`delay_ms`、`reject_prob`、`max_revisions` 执行；决策写入 `workspace/gates/<gate_id>.decision.json`。
+  - `scripted_user`：确定性策略决定 `lenient` / `strict` / `random`（或 episode 内自定义 `gate_policy`），按 `approve_if`（`checks` / `stages`）、`delay_ms`、`reject_prob`、`max_revisions` 执行；决策写入 `workspace/gates/<gate_id>.decision.json`。S6 主矩阵与历史脚本显式使用该模式。
   - `auto`：立即批准，trace 标 `gate_actor=auto`、`gate_simulated=true`。
-  - `llm_user`：用 `gate_llm` 配置的 OpenAI 兼容模型判断，请求/响应落盘 `workspace/gates/<gate_id>.llm.json`（含 `prompt_sha256`、模型、温度、usage）。
+  - `llm_user`（默认）：用 `gate_llm` 配置的 OpenAI 兼容模型判断，请求/响应落盘 `workspace/gates/<gate_id>.llm.json`（含 `prompt_sha256`、模型、温度、usage）。
   - `human`：真实等待操作者写 `workspace/gates/<gate_id>.json`（`{"decision":"approve|reject|edit", ...}`），`timeout_s` 内没等到就返回 `pending`；trace 写 `human_gate_open` / `human_gate_decision`。
+    运行器读到决定后会把它归档到 `workspace/gates/decisions/<gate_id>-request-<n>.json`，并按 `gate_id` 递增 `request_index`；同一 run 里模型返工后再次请求同一门时会重新等待新决定，不会复用旧文件。
 
   `scripted_user` / `llm_user` 的 `gate_simulated=true`，其等待是策略等待，不能写成真实人类等待；只有 `human` 的等待才是人类等待。
+  2026-12-17 起，episode 未写 `gate_mode` 时默认 `llm_user`，未写 `tool_profile` 时默认 `pool40`；全部既有 episode（含 L0/L1、历史 scripted/deepseek 基线、S6 与 S6.5）均已显式写出原值，复跑不漂移，新建 episode 才使用新默认。
 
 `tool_call`、`human_gate_decision`、`eval.json` 与 `run_meta.json` 记录
 `gate_mode`/`gate_actor`/`gate_policy_id`/`gate_policy_version`/`gate_simulated`/
@@ -106,14 +108,41 @@ episode 的 `host` 配置；在 AutoDL 上跑时设成 `cloud_vm`，资源字段
 总时长和逐 stage 明细。人工门的 `gate_wait_ms` 单独记；工具 `latency_ms` 也包含这段等待，
 分析时用 `gate_wait_ms` 区分“等人”和“工具本身慢”。
 
+## S6.5 人工门校准
+
+S6.5 用小样本真实模型 + 真实人工审批，校准模拟用户的拒绝率与返工量；不进入 S6 主矩阵。
+
+状态（2026-12-21）：S6.5 已按用户范围关闭，不再追加真人样本；5 条 run / 9 次决定与 `human_gate_log.json` 保留为描述性校准结果，`simulated_user_credibility` 的 fail 作为已知局限保留，不据此扩展任务族。
+
+```powershell
+# 生成 2 题 × 2 位匿名审批者(H1/H2) × 3 次 = 12 条配置（已生成可直接用 --force 重建）
+.venv\Scripts\python.exe scripts\prepare_s6_5.py
+
+# 终端 1：先启动审批 watcher，监听该 run 目录（等模型打开人工门后交互审批）
+.venv\Scripts\python.exe scripts\watch_human_gate.py runs\l1-penguins-001-s65-H1-01 --approver H1
+
+# 终端 2：运行 episode（真实 deepseek-flash + deepseek-chat，gate_mode=human，oracle 工具集）
+.venv\Scripts\python.exe -m runner.cli run --episode episodes\l1-penguins-001-s65-H1-01.yaml --force
+
+# 汇总人工门日志与拒绝/返工统计（写到 runs/analysis/human_gate_log.json）
+.venv\Scripts\python.exe scripts\collect_human_gate_log.py
+```
+
+`watch_human_gate.py` 会列出待审产物（`analysis/results.json`、`figures/*.svg`、`report/report.md`），
+要求输入 `approve` / `reject` / `edit`；`reject` 和 `edit` 必须填写备注（拒绝/修改原因），
+并等 trace 确认该决定被消费后才监听下一次请求。`timeout_s` 不够时可用
+`scripts/approve_gate.py runs\<episode> --gate-id <gate_id> --decision reject --by H1 --note <原因>` 手工写决定。
+每次决定等待超过 600 秒（`gate.request` 的 `timeout_s`）会记为 `pending`，可在 trace 的 `human_gate_open`
+看到门已打开但尚未决定。完整操作步骤见不提交仓库的 `notes/S6.5人工门操作指南.md`。
+
 ## 复杂任务试点 L1：8 道题
 
 8 道题 = 4 道实证分析（penguins/iris/wine/gapminder）+ 4 道 SWE（l1-swe-001..004）；
 每道 4 阶段 + 1 个人工门。S1–S5.5 已补齐工具池 profile、请求级 trace、0/5/20/40 校准、
 12 组声明差分探针和四档用户模拟器（`runner/user_simulator.py`）；校准产物在
 `runs/_calibration/`，运行脚本为 `scripts/calibrate_tools.py` 与
-`scripts/probe_tool_differential.py`。L1 共 57 条 episode（12 scripted + 4 deepseek
-Penguins + 9 条人工门策略 + 32 条 8 题×{oracle,pool20}×2 seed pilot）。以下以 `l1-penguins-001` 为例。
+`scripts/probe_tool_differential.py`。L1 共 69 条 episode（12 scripted + 4 deepseek
+Penguins + 9 条人工门策略 + 32 条 8 题×{oracle,pool20}×2 seed pilot + 12 条 S6.5 人工门配置）。以下以 `l1-penguins-001` 为例。
 
 任务：复现 Gorman et al. (2014) 的 Palmer Penguins 描述性形态测量，输出
 `analysis/results.json`、`figures/body_mass_by_species_sex.svg` 和六节
@@ -125,8 +154,8 @@ Penguins + 9 条人工门策略 + 32 条 8 题×{oracle,pool20}×2 seed pilot）
 # 不需要 API key：验证任务合同、阶段、人工门和判分链路
 .venv\Scripts\python.exe -m runner.cli run --episode episodes/l1-penguins-001-scripted.yaml --force
 
-# 真实模型：默认 gate_mode=scripted_user 自动给出审批决定
-# 如需真实人工审批，先在 episode 里设 gate_mode: human，再另开终端：
+# 真实模型：历史基线 episode 显式固定 gate_mode=scripted_user 与 tool_profile=oracle
+# 新 episode 未写 gate_mode/tool_profile 时默认 llm_user/pool40；如需真实人工审批，先设 gate_mode: human，再另开终端：
 .venv\Scripts\python.exe -m runner.cli run --episode episodes/l1-penguins-001-deepseek-04.yaml --force
 .venv\Scripts\python.exe scripts\approve_gate.py runs\l1-penguins-001-deepseek-04 ^
     --gate-id pi_review --decision approve --by <operator> --note "checked"
@@ -146,7 +175,7 @@ Penguins + 9 条人工门策略 + 32 条 8 题×{oracle,pool20}×2 seed pilot）
 四条 LLM run 都通过 33 项检查，但预算和 seed 不一致，不能当成同协议固定矩阵或
 seed 方差；它们保留为 2026-12-14 的旧配置产物，不重跑。四条的计划均为
 `plan_relation=diverged`。这些旧 run 发生在美元计费口径下，仅作历史 token 记录；
-当前 episode 已统一为 80/100/1.2M tokens，运行器不再计算或记录美元成本。
+Penguins 当前 episode 已统一为 80/100/1.2M tokens，运行器不再计算或记录美元成本。2026-12-17 起 iris/wine/gapminder 的研究预算从 800k 提高到 1,000,000 tokens（penguins 保持 1.2M、SWE 保持 400k）；S6.5 的 iris 配置与任务合同已同步，旧 run 记录仍保留当时的 800k 口径。
 
 人工门策略验证（S5.5）：`l1-penguins-001-gate-{lenient,strict,random}-s{0,1,2}` 共 9 条，全部
 steps=17、tool_calls=15、llm_calls=0；lenient/strict 共 6 条 pass 1.0；random s1 pass 1.0，
@@ -247,7 +276,22 @@ episode 的 `trace.jsonl` 所在目录（即 `trace.jsonl` 的同级文件）。
 .venv\Scripts\python.exe scripts\s9_go_nogo.py
 ```
 
-`pilot_report.py` 扫描 `runs/l1-*-pilot-s*-*`，写 `runs/analysis/pilot_report.json` / `.md` 与 4 张 SVG（计划 vs 执行、阶段瀑布+门等待、返工/偏离、阶段与请求负载）；`s9_go_nogo.py` 读取该报告、最新校准与差分探针报告，按五条判据写 `runs/analysis/s9_go_nogo.json` / `.md`。当前决策为 `no_go_for_expansion_pending_checks`：`simulated_user_credibility` 因未跑 S6.5 为 `not_checked`，`tool_utilization` 因 pool20 干扰工具调用 9/426 = 2.11% 低于 5% 为 `pass_with_warning`；S6 验收项“无 budget_exhausted”未满足。
+`pilot_report.py` 扫描 `runs/l1-*-pilot-s*-*`，写 `runs/analysis/pilot_report.json` / `.md` 与 4 张 SVG（计划 vs 执行、阶段瀑布+门等待、返工/偏离、阶段与请求负载）；`s9_go_nogo.py` 读取该报告、最新校准与差分探针报告，以及 `runs/analysis/s8_replay_report.json`（若存在），按 6 条判据（原 5 条 + `s8_engine_replay`）写 `runs/analysis/s9_go_nogo.json` / `.md`。当前决策为 `no_go_fix_measurement`：`simulated_user_credibility` 为 `fail`（`collect_human_gate_log.py` 已生成 `runs/analysis/human_gate_log.json`，5 条人工 run 中 4 条可用；penguins 人类人均 `rework_tokens` 140,536.67，而 `scripted_user`/`llm_user` 均为 0，`rework_tokens_ratio` 无法计算；iris 单条可比）；`tool_utilization` 为 `pass_with_warning`（pool20 干扰工具调用 9/426 = 2.11% < 5%）；`s8_engine_replay` 为 `pass`（S8 报告完整；缺失时为 `not_checked`，不完整时为 `fail`）；`workflow_signal`、`calibration_signal`、`capability_load_separation` 为 `pass`；`scope_skipped` 为空。样本小，仅作描述性核对。
+
+## S8 引擎侧回放
+
+```powershell
+.venv\Scripts\python.exe scripts\prepare_s8_replay.py --runs-dir runs --probe runs\_calibration\schema_probe_20261214T134238Z.json --out runs\_s8\replay_bundle
+# 将 scripts\run_s8_replay.py 与 replay_bundle 上传到 GPU 主机，依次跑 preflight/trace/groups/pace：
+python run_s8_replay.py --bundle replay_bundle --stage preflight --out out/preflight.json
+python run_s8_replay.py --bundle replay_bundle --stage trace --out out/trace_results.jsonl --metrics-file out/trace_metrics.jsonl --run-info out/trace_run_info.json
+python run_s8_replay.py --bundle replay_bundle --stage groups --out out/group_results.jsonl --metrics-file out/group_metrics.jsonl --run-info out/group_run_info.json
+python run_s8_replay.py --bundle replay_bundle --stage pace --out out/pace_results.jsonl --metrics-file out/pace_metrics.jsonl --run-info out/pace_run_info.json
+# 回传 out/、vllm_stage_a.log、vllm_stage_c.log、requirements.lock.txt 后在本机汇总：
+.venv\Scripts\python.exe scripts\collect_s8_report.py --bundle runs\_s8\replay_bundle --results runs\_s8\out --report runs\analysis\s8_replay_report.json --markdown runs\analysis\s8_replay_report.md
+```
+
+`prepare_s8_replay.py` 从 32 条 pilot 中分层选 24 条轨迹（SWE 12 + 科研 12）和 S5 探针 12 组参数，写 `runs/_s8/replay_bundle/{manifest.json,traces.jsonl,groups.jsonl}`（本批 465 个逻辑请求、4 条真实节奏轨迹）；`run_s8_replay.py` 只依赖标准库，按 trace 头部历史 `tool_schema_json` 回放，`max_tokens=1`、`temperature=0`，每条轨迹/组前调用 `/reset_prefix_cache`，上下文超长记 `skipped_context_overflow` 不截断；`collect_s8_report.py` 读取 bundle、结果文件、vLLM 日志与 `requirements.lock.txt`，写 `runs/analysis/s8_replay_report.{json,md}` 并做 13 项验收检查。最新真实结果（S8 报告 `complete=true`）：RTX 4090 24564 MiB、驱动 570.124.04、CUDA 12.8、Python 3.12.3、vLLM 0.11.0、Qwen2.5-7B-Instruct、`max_model_len=32768`、`max_num_seqs` stage A=1 / stage C=8、`gpu_memory_utilization=0.9`（由 vLLM 0.11.0 默认值推导，日志未列于 non-default args）、`enable_prefix_caching=true`、KV cache 123,776 tokens；24/24 轨迹 465/465 请求（ok 457、error 2、skipped_context_overflow 6）、12/12 组 48/48 请求全 ok 且 12/12 命中 warm 缓存、4/4 真实节奏流 92/92 请求且 `observed_queueing=true`（4/339 采样 waiting>0，最大 2）；trace 总体 prefix hit rate 0.93，warm TTFT p50 的跨 run 中位数 153.848 ms（cold 无数据）；声明税示例 iris：oracle/pool20/pool40 的 cold prompt 641/1731/3184 tokens、cold TTFT 109.748/208.370/370.513 ms、warm TTFT p50 40.681/47.821/59.731 ms。2 条 error 是 `l1-wine-001-pilot-s1-pool20` 历史 `tool_call` 的 `arguments` 字符串不是合法 JSON，服务端回放时 HTTP 400；6 条超长均为 `l1-iris-001-pilot-s1-oracle` 超过 32768 上下文（32773–37100 tokens），均如实计入而未静默丢样。模型 revision `a09a35458c702b33eeacc393d103063234e8bc28` 由 Hugging Face API 外部查询补充（`recorded_on_host=false`），报告已注明该局限；TTFT 为 `max_tokens=1` 的 prefill 近似，Qwen tokenizer 与 DeepSeek trace token 不能直接等同，均为小样本描述性结果。
 
 ## 目录
 
@@ -256,7 +300,7 @@ code/
   runner/           # 编排器 / agent / tools / observe / eval
   tasks/            # 任务合同 + 初始 workspace（L0 三族 38 题 + 复杂任务试点）
   episodes/         # 运行配置（scripted / deepseek）+ 脚本化动作
-  tests/            # 冒烟、mocked OpenAI、工具、策略、服务生命周期、远端、阶段/人工门、S1–S5.5、workflow 导出、S6/S7/S9（202 条）
+  tests/            # 冒烟、mocked OpenAI、工具、策略、服务生命周期、远端、阶段/人工门、S1–S5.5、workflow 导出、S6/S7/S9/S6.5/S8（242 条）
   scripts/          # 按任务族验收、审计、DAG 查看
   .vscode/          # 解释器与编码设置
   requirements.txt

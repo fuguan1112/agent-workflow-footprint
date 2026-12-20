@@ -5,7 +5,7 @@
 **不只记录智能体答了什么，还记录它怎么计划、实际执行了什么，以及每个节点在时间和空间上花了多少资源。**
 
 [![Python](https://img.shields.io/badge/python-3.12-blue.svg)](https://www.python.org/)
-[![测试](https://img.shields.io/badge/tests-202%20passed-brightgreen.svg)](#快速开始)
+[![测试](https://img.shields.io/badge/tests-242%20passed-brightgreen.svg)](#快速开始)
 [![任务](https://img.shields.io/badge/tasks-38-9cf.svg)](#任务族)
 [![里程碑](https://img.shields.io/badge/milestone-B1%20accepted-informational.svg)](#结果)
 
@@ -101,7 +101,7 @@ python -m venv .venv
 .venv/Scripts/python.exe -m pip install -r requirements.txt
 copy .env.example .env        # 填 DEEPSEEK_API_KEY
 .venv/Scripts/python.exe -m runner.cli run --episode episodes/customer-tickets-001-deepseek-02.yaml --force
-.venv/Scripts/python.exe -m unittest discover -s tests -v          # 202 条
+.venv/Scripts/python.exe -m unittest discover -s tests -v          # 242 条
 .venv/Scripts/python.exe scripts/acceptance.py customer-tickets    # 按任务族验收
 ```
 
@@ -192,7 +192,14 @@ S6 按 8 题 × {oracle, pool20} × seed {0,1} 跑 32 条（agent `deepseek-flas
 - seed 0（16 条）15 pass / 1 fail；seed 1（16 条）9 pass / 1 fail / 6 error；seed 1 的 pool20 error 多伴随 gate 拒绝后的返工。
 - 成功 run 条件均值 oracle → pool20：tokens 120,055 → 172,761；steps 21.5 → 23.1；tool_calls 20.5 → 22.1；llm_calls 15.08 → 17.08；goodput（每百万 token 的通过数）4.16 → 2.60。
 - 有效 run 26 条，其中 25 条非平凡偏离（96.15%）；32 条中 31 条 `plan_relation=diverged`、1 条 `not_applicable`（planner 断连的 penguins seed 1 oracle）。重试/返工归为 5 类共 43 个事件，前 3 类覆盖 88.37%；模拟门等待 14/32 条非零、总 682 ms（均为 `scripted_user` 模拟等待，不是人类等待）。
-- S7 用 `scripts/pilot_report.py` 从 `code/runs/` 生成 `code/runs/analysis/pilot_report.json/.md` 与 4 张 SVG；S9 用 `scripts/s9_go_nogo.py` 生成 `code/runs/analysis/s9_go_nogo.json/.md`：决策 `no_go_for_expansion_pending_checks`——`workflow_signal`、`calibration_signal`、`capability_load_separation` 通过；`tool_utilization` 警告（pool20 干扰工具调用 9/426 = 2.11%，低于 5%）；`simulated_user_credibility` 未检（S6.5 未跑，无人类样本）；S6 验收项“无 budget_exhausted”未满足。按用户范围跳过 S6.5（真人门校准）与 S8（GPU Replay），扩族前先修测量。
+- S7 用 `scripts/pilot_report.py` 从 `code/runs/` 生成 `code/runs/analysis/pilot_report.json/.md` 与 4 张 SVG。
+
+### S6.5 真人门校准与 S8 引擎侧回放（2026-12-20）
+
+- S6.5 跑了 5 条真实模型人工门 episode（penguins `s65-H1-01..03`、iris `s65-H1-01` 与 `s65-H2-01`；`deepseek-flash` + `deepseek-chat`、oracle 工具）。3 条 penguins 通过；iris H1-01 因只读源文件旧 SHA 失败（已修复，重评通过）；iris H2-01 在当时的 800k 预算耗尽（后提高到 1M，未重跑）。5 条 run 共 9 次人工门决定：6 approve / 2 reject / 1 edit，无超时；`human_gate_log.json` 完整（5 runs、9 decisions、拒绝率 0.2222）。一次 reject 后返工 421,610 tokens，随后 approve。
+- S8 在单张 RTX 4090 24GB 上用 vLLM 0.11.0 + Qwen2.5-7B-Instruct 回放 24 条 S6 轨迹（SWE 12 + 科研 12；20 pass / 2 fail / 2 error）与 12 组 S5 工具声明（`max_model_len=32768`，trace 阶段 `max_num_seqs=1`、pace 阶段 8，开 prefix caching，KV cache 123,776 tokens）。465 个逻辑 trace 请求全部有去向（ok 457；一条 iris run 因超过 32768 有 6 条 `skipped_context_overflow`；一条 wine run 因历史 tool_call arguments 非法 JSON 有 2 条 HTTP 400）；12 组共 48 个请求与 4 条真实节奏流共 92 个请求全部完成。trace 总体 prefix 命中率 0.93，warm TTFT p50 跨 run 中位数 153.848 ms，真实节奏 4/339 个采样观察到排队（waiting 最大 2）。iris 的 oracle/pool20/pool40 cold prompt 为 641/1731/3184 tokens，cold TTFT 为 109.748/208.370/370.513 ms。报告 13 项验收全过；局限：`max_tokens=1` 近似 prefill TTFT、Qwen 与 DeepSeek tokenizer 不可直接比较、模型 revision `a09a35458c702b33eeacc393d103063234e8bc28` 为外部 Hugging Face 查询补充（GPU 主机未记录）。
+- S9 已接入 S8 报告与 S6.5 人工门日志，判据扩为 6 条（新增 `s8_engine_replay`），当前决策 `no_go_fix_measurement`：`workflow_signal`、`calibration_signal`、`capability_load_separation`、`s8_engine_replay` 通过；`tool_utilization` 警告（pool20 干扰工具调用 9/426 = 2.11%）；`simulated_user_credibility` 失败（penguins 人类有非零返工而两种模拟模式人均返工均为 0，返工 token 比值不可计算；iris 可比）。`scope_skipped` 为空；样本小，仅作描述性结果。
+- S6.5 已按用户范围关闭：不再追加真人样本；`simulated_user_credibility` 的 fail 作为已知局限保留，S9 决策维持 `no_go_fix_measurement`，不扩展任务族。
 
 ## 复现与测量规则
 
