@@ -22,6 +22,7 @@ from __future__ import annotations
 import csv
 import json
 import sys
+from collections import Counter
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -66,6 +67,22 @@ STAGE_FIELDS = [
 ]
 
 LOAD_RECORD_FILES = ("requests.json", "tools.json", "stages.json")
+
+EXECUTION_REWORK_REASONS = (
+    "tool_error",
+    "repeated_validation",
+    "repeated_execution",
+    "repeated_read",
+    "repeated_tool_call",
+    "stage_reopen",
+    "plan_parse_retry",
+)
+INTERACTION_REWORK_REASONS = ("gate_rejection",)
+REWORK_LAYER = {
+    **{reason: "execution" for reason in EXECUTION_REWORK_REASONS},
+    **{reason: "interaction" for reason in INTERACTION_REWORK_REASONS},
+}
+REWORK_LAYERS = ("execution", "interaction")
 
 
 def _read_json(path: Path) -> dict[str, Any] | None:
@@ -113,6 +130,93 @@ def _int(value: Any) -> int | None:
         return int(value)
     except (TypeError, ValueError):
         return None
+
+
+def classify_rework(
+    events: list[dict[str, Any]],
+    run_meta: dict[str, Any] | None = None,
+    evaluation: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Classify trace-based rework evidence into execution/interaction layers.
+
+    Execution layer (task-internal trial and error): the model or program
+    recovers from tool errors, repeated validation/execution/read/tool calls,
+    stage reopen or plan-parse retries while solving the task.
+    Interaction layer (external approval bounce): a gate decision is reject.
+    The classifier is heuristic and uses only recorded trace evidence.
+    """
+    reasons: Counter[str] = Counter()
+    details: list[dict[str, Any]] = []
+    seen_calls: dict[tuple[str, str], int | None] = {}
+    for event in events:
+        if event.get("type") != "tool_call":
+            continue
+        tool = str(event.get("tool") or "")
+        seq = _int(event.get("seq"))
+        if event.get("error"):
+            reasons["tool_error"] += 1
+            details.append({
+                "reason": "tool_error", "layer": "execution", "seq": seq,
+                "tool": tool, "detail": str(event.get("error"))[:160],
+            })
+        args = json.dumps(event.get("args"), sort_keys=True, ensure_ascii=False)
+        key = (tool, args)
+        if key in seen_calls:
+            if tool in {"git.local", "pytest.local"}:
+                reason = "repeated_validation"
+            elif tool == "python.local":
+                reason = "repeated_execution"
+            elif tool == "filesystem.mcp":
+                reason = "repeated_read"
+            else:
+                reason = "repeated_tool_call"
+            reasons[reason] += 1
+            details.append({
+                "reason": reason, "layer": "execution", "seq": seq,
+                "tool": tool, "previous_seq": seen_calls[key],
+            })
+        else:
+            seen_calls[key] = seq
+    stage_starts = Counter(e.get("stage") for e in events if e.get("type") == "stage_start")
+    for stage, count in sorted(stage_starts.items(), key=lambda item: str(item[0])):
+        if count > 1:
+            reasons["stage_reopen"] += count - 1
+            details.append({
+                "reason": "stage_reopen", "layer": "execution",
+                "stage": stage, "count": count,
+            })
+    for event in events:
+        if event.get("type") == "human_gate_decision" and event.get("decision") == "reject":
+            reasons["gate_rejection"] += 1
+            details.append({
+                "reason": "gate_rejection", "layer": "interaction",
+                "gate_id": event.get("gate_id"),
+                "detail": event.get("gate_reject_reason"),
+            })
+        if event.get("type") == "plan" and (_int(event.get("parse_retries")) or 0) > 0:
+            retries = _int(event.get("parse_retries")) or 0
+            reasons["plan_parse_retry"] += retries
+            details.append({
+                "reason": "plan_parse_retry", "layer": "execution",
+                "count": retries,
+            })
+    by_layer: dict[str, dict[str, Any]] = {}
+    for layer in REWORK_LAYERS:
+        layer_reasons = {
+            reason: count for reason, count in reasons.items()
+            if REWORK_LAYER.get(reason) == layer
+        }
+        by_layer[layer] = {
+            "count": sum(layer_reasons.values()),
+            "classes": len(layer_reasons),
+            "reasons": layer_reasons,
+        }
+    return {
+        "reasons": dict(reasons),
+        "count": sum(reasons.values()),
+        "by_layer": by_layer,
+        "events": details,
+    }
 
 
 def _parse_ts(value: Any) -> datetime | None:
@@ -810,6 +914,8 @@ def build_workflow(run_dir: str | Path) -> dict[str, Any]:
         else:
             plan_section["steps"].append({"id": f"s{index + 1}", "action": str(step), "tool": None, "depends_on": []})
     derived = _topo_and_derived(nodes, edges, spans, events, warnings)
+    rework = classify_rework(events, run_meta, eval_data)
+    derived["rework"] = rework
     kind_counts: dict[str, int] = {}
     for node in nodes:
         kind = str(node.get("kind"))
@@ -875,6 +981,10 @@ def build_workflow(run_dir: str | Path) -> dict[str, Any]:
         "kind_counts": kind_counts,
         "stage_count": derived["stage_count"],
         "stage_duration_ms_total": derived["stage_duration_ms_total"],
+        "rework_count": rework["count"],
+        "rework_execution_count": rework["by_layer"]["execution"]["count"],
+        "rework_interaction_count": rework["by_layer"]["interaction"]["count"],
+        "rework_reason_counts": rework["reasons"],
     }
     workflow = {
         "schema_version": WORKFLOW_SCHEMA_VERSION,

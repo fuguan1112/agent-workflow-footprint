@@ -22,6 +22,8 @@ CODE_ROOT = Path(__file__).resolve().parents[1]
 if str(CODE_ROOT) not in sys.path:
     sys.path.insert(0, str(CODE_ROOT))
 
+from runner.workflow import REWORK_LAYER, REWORK_LAYERS  # noqa: E402
+
 RUNS_ROOT = CODE_ROOT / "runs"
 ANALYSIS_DIR = RUNS_ROOT / "analysis"
 REPORT_PATH = ANALYSIS_DIR / "pilot_report.json"
@@ -377,6 +379,17 @@ def analyze_workflow(report: dict[str, Any]) -> dict[str, Any]:
     total_rework = sum(reason_counts.values())
     top3 = sum(count for _, count in reason_counts.most_common(3))
     top3_coverage = top3 / total_rework if total_rework else None
+    rework_by_layer: dict[str, Any] = {}
+    for layer in REWORK_LAYERS:
+        layer_reasons = {
+            reason: count for reason, count in reason_counts.items()
+            if REWORK_LAYER.get(reason) == layer
+        }
+        rework_by_layer[layer] = {
+            "count": sum(layer_reasons.values()),
+            "classes": len(layer_reasons),
+            "reason_counts": dict(sorted(layer_reasons.items())),
+        }
     gate_runs = [r for r in valid if r.get("gate_simulated") is True]
     nonzero_gate = [r.get("run_id") for r in gate_runs if (_num(r.get("gate_wait_ms")) or 0.0) > 0]
     gate_waits: list[float] = []
@@ -403,12 +416,13 @@ def analyze_workflow(report: dict[str, Any]) -> dict[str, Any]:
         "error_run_ids": [r.get("run_id") for r in errors],
         "rework_counts": dict(sorted(reason_counts.items())),
         "rework_total": total_rework,
+        "rework_by_layer": rework_by_layer,
         "rework_top3_coverage": top3_coverage,
         "gate_simulated_runs": len(gate_runs),
         "gate_nonzero_wait_runs": len(nonzero_gate),
         "gate_nonzero_wait_run_ids": nonzero_gate,
         "gate_wait_ms_mean": round(gate_mean, 3) if gate_mean is not None else None,
-        "note": "非平凡偏离 = plan_relation 为 diverged 且（coverage<0.8 或 depth_ratio>1.5 或 order_violations>0）；有效运行仅含 pass/fail。",
+        "note": "非平凡偏离 = plan_relation 为 diverged 且（coverage<0.8 或 depth_ratio>1.5 或 order_violations>0）；有效运行仅含 pass/fail。返工按层拆分：执行层=任务内生试错，交互层=门拒绝。",
     }
 
 
@@ -859,9 +873,25 @@ def analyze_simulated_user(report: dict[str, Any], runs_root: Path) -> dict[str,
     }
 
 
+NON_BLOCKING_CRITERIA = ("simulated_user_credibility",)
+
+
 def decide(criteria: dict[str, dict[str, Any]]) -> dict[str, Any]:
     statuses = {name: entry.get("status") for name, entry in criteria.items()}
-    failed = [name for name, status in statuses.items() if status == "fail"]
+    failed = [
+        name for name, status in statuses.items()
+        if status == "fail" and name not in NON_BLOCKING_CRITERIA
+    ]
+    known_limitations = [
+        {
+            "criterion": name,
+            "status": status,
+            "reason": (criteria.get(name) or {}).get("reason"),
+            "note": "保留为已知测量局限，不阻塞主线；不作为 pass 报告。",
+        }
+        for name, status in statuses.items()
+        if status == "fail" and name in NON_BLOCKING_CRITERIA
+    ]
     not_checked = [name for name, status in statuses.items() if status == "not_checked"]
     warned = [name for name, status in statuses.items() if status == "pass_with_warning"]
     if not failed and not not_checked and not warned:
@@ -892,7 +922,7 @@ def decide(criteria: dict[str, dict[str, Any]]) -> dict[str, Any]:
             notes.append(
                 "S6.5 12 条人工门矩阵已补齐并验收（12 runs / 23 gates / 23 decisions，13 approve / 4 reject / 6 edit，无超时，human_gate_log complete=true）；"
                 "simulated_user_credibility 仍 fail：scripted_user/llm_user 拒绝后无实际返工（人均 rework_tokens=0），返工 token 比值不可计算，属模拟用户基线测量局限；"
-                "本阶段按现状收尾，该 fail 保留为已知局限，在修复测量前不扩展任务族。"
+                "该判据保留为已知局限（known_limitations），不作为主线阻塞项；在修复模拟用户返工测量前不扩展到新任务族。"
             )
     else:
         notes.append(
@@ -916,6 +946,7 @@ def decide(criteria: dict[str, dict[str, Any]]) -> dict[str, Any]:
     return {
         "decision": decision,
         "failed_criteria": failed,
+        "known_limitations": known_limitations,
         "not_checked_criteria": not_checked,
         "warning_criteria": warned,
         "scope_skipped": scope_skipped,
@@ -954,6 +985,10 @@ def render_markdown(result: dict[str, Any]) -> str:
     lines.append("**决策：** `%s`" % decision.get("decision"))
     lines.append("")
     lines.append("未通过判据：%s" % (", ".join(decision.get("failed_criteria") or []) or "无"))
+    limitations = decision.get("known_limitations") or []
+    lines.append("已知局限（不阻塞主线）：%s" % (", ".join(
+        "%s（%s）" % (item.get("criterion"), item.get("status")) for item in limitations
+    ) or "无"))
     lines.append("未检查判据：%s" % (", ".join(decision.get("not_checked_criteria") or []) or "无"))
     lines.append("警告判据：%s" % (", ".join(decision.get("warning_criteria") or []) or "无"))
     lines.append("跳过的范围：%s" % ("; ".join(decision.get("scope_skipped") or []) or "无"))
@@ -966,7 +1001,14 @@ def render_markdown(result: dict[str, Any]) -> str:
             lines.append("- 备注：%s" % entry["note"])
         if name == "workflow_signal":
             lines.append("- 有效/error/偏离运行数：%s / %s / %s（比例=%s）" % (entry.get("valid_runs"), entry.get("error_runs"), entry.get("deviation_runs"), entry.get("deviation_ratio")))
+            rework_layers = entry.get("rework_by_layer") or {}
             lines.append("- 返工类别数=%s 事件总数=%s 前三类覆盖率=%s" % (len(entry.get("rework_counts") or {}), entry.get("rework_total"), entry.get("rework_top3_coverage")))
+            lines.append("- 返工按层：执行层 %s 个事件 / %s 类；交互层 %s 个事件 / %s 类" % (
+                (rework_layers.get("execution") or {}).get("count", 0),
+                (rework_layers.get("execution") or {}).get("classes", 0),
+                (rework_layers.get("interaction") or {}).get("count", 0),
+                (rework_layers.get("interaction") or {}).get("classes", 0),
+            ))
             lines.append("- 模拟门非零等待运行数：%s/%s（平均 ms=%s）" % (entry.get("gate_nonzero_wait_runs"), entry.get("gate_simulated_runs"), entry.get("gate_wait_ms_mean")))
             lines.append("- 偏离 run_ids：%s" % (", ".join(entry.get("deviation_run_ids") or []) or "无"))
             lines.append("- error run_ids：%s" % (", ".join(entry.get("error_run_ids") or []) or "无"))

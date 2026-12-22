@@ -5,7 +5,7 @@
 **Record not only what an LLM agent answered, but how it planned, what it executed, and what each node cost in time and space.**
 
 [![Python](https://img.shields.io/badge/python-3.12-blue.svg)](https://www.python.org/)
-[![Tests](https://img.shields.io/badge/tests-242%20passed-brightgreen.svg)](#quick-start)
+[![Tests](https://img.shields.io/badge/tests-252%20passed-brightgreen.svg)](#quick-start)
 [![Tasks](https://img.shields.io/badge/tasks-38-9cf.svg)](#task-families)
 [![Milestone](https://img.shields.io/badge/milestone-B1%20accepted-informational.svg)](#results)
 
@@ -143,7 +143,7 @@ Run one episode:
 .venv/Scripts/python.exe -m runner.cli run --episode episodes/customer-tickets-001-deepseek-02.yaml --force
 ```
 
-Run the test suite (242 tests):
+Run the test suite (252 tests):
 
 ```bash
 .venv/Scripts/python.exe -m unittest discover -s tests -v
@@ -305,9 +305,16 @@ excluded from success rates.
   (passes per million tokens) 4.16 → 2.60.
 - Of 26 valid runs, 25 show non-trivial deviation (96.15%); 31/32 runs are
   `plan_relation=diverged` and one is `not_applicable` (the penguins seed-1 oracle
-  whose planner disconnected). Rework falls into 5 classes and 43 events, with
-  the top 3 covering 88.37%; simulated gate waits are non-zero in 14/32 runs
-  (682 ms total) and are `scripted_user` simulated waits, not human waits.
+  whose planner disconnected). Rework is now reported in two layers: 43 events
+  across 32 runs = execution layer (task-intrinsic trial and error: 21
+  `repeated_validation`, 7 `repeated_execution`, 4 `tool_error`, 1 `repeated_read`;
+  33 events in 4 classes) + interaction layer (external approval rejection:
+  10 `gate_rejection` events in 1 class); under the 26-valid-run S9 view this is
+  30 events = execution 28 (3 classes) + interaction 2. The classifier lives in
+  `classify_rework` in `runner/workflow.py`; `workflow.json` and `pilot_report`
+  carry per-layer fields while the old merged fields stay for compatibility.
+  Simulated gate waits are non-zero in 14/32 runs (682 ms total) and are
+  `scripted_user` simulated waits, not human waits.
 - S7 generated `code/runs/analysis/pilot_report.json/.md` and four SVG figures
   with `scripts/pilot_report.py`.
 
@@ -341,23 +348,32 @@ excluded from success rates.
   prefill TTFT, Qwen and DeepSeek tokenizers are not directly comparable, and
   the recorded model revision `a09a35458c702b33eeacc393d103063234e8bc28` was
   looked up externally from Hugging Face (not recorded on the GPU host).
-- S9 now reads the S8 report and the S6.5 human-gate log and applies six
-  criteria (adding `s8_engine_replay`); its current decision is
-  `no_go_fix_measurement`. `workflow_signal`, `calibration_signal`,
-  `capability_load_separation` and `s8_engine_replay` pass; `tool_utilization`
-  warns (pool20 distractor calls 9/426 = 2.11%); `simulated_user_credibility`
-  still fails: both `scripted_user` and `llm_user` baselines have zero rework
-  tokens after a simulated reject, while human runs rework 129,271.83 tokens on
-  average (penguins 104,300.17 over 6 usable runs; iris 66,669.6 over 5), so
-  the rework-token ratio is unavailable (`rework_ratio_unavailable`) even
-  though run-level reject-rate differences are within the 0.34 threshold
-  (penguins human 0.3333 vs scripted_user 0.1538 / llm_user 0.25; iris human
-  0.2 vs 0 / 0). `scope_skipped` is empty; samples are descriptive only.
-- S6.5 is closed for this stage: the 12-run matrix is complete and accepted
-  with the failure retained as a known limitation of the simulated baselines
-  (zero post-reject rework) and of rework accounting (edits not counted). The
-  S9 decision remains `no_go_fix_measurement`, and the task family is not
-  expanded.
+- S9 reads the S8 report and the S6.5 human-gate log and applies six criteria
+  (including `s8_engine_replay`). Since 2026-12-22 the `simulated_user_credibility`
+  failure is recorded under `known_limitations` rather than blocking the
+  mainline; the current decision is `no_go_for_expansion_pending_checks`:
+  `failed_criteria` is empty, `workflow_signal`, `calibration_signal`,
+  `capability_load_separation` and `s8_engine_replay` pass, `tool_utilization`
+  is a warning (pool20 distractor calls 9/426 = 2.11%) and remains the pending
+  check, and `simulated_user_credibility` stays documented as a known
+  measurement limitation: both `scripted_user` and `llm_user` baselines have
+  zero rework tokens after a simulated reject, while human runs rework
+  129,271.83 tokens on average (penguins 104,300.17 over 6 usable runs; iris
+  66,669.6 over 5), so the rework-token ratio is unavailable
+  (`rework_ratio_unavailable`) even though run-level reject-rate differences
+  are within the 0.34 threshold (penguins human 0.3333 vs scripted_user 0.1538
+  / llm_user 0.25; iris human 0.2 vs 0 / 0). `scope_skipped` is empty; samples
+  are descriptive only.
+- S6.5 closure: the 12-run matrix is complete and accepted with the failure
+  retained as a known limitation of the simulated baselines (zero post-reject
+  rework) and of rework accounting (edits not counted); it no longer blocks the
+  mainline, and the task family is not expanded before the measurement is fixed.
+
+### Second-model small comparison (2026-12-22)
+
+- Following teacher approval, one additional execution model `deepseek-v4-pro` was added on the existing 8 L1 tasks (planner fixed to `deepseek-chat`): 8 tasks × seed 0 × oracle × `scripted_user` lenient, one run per model per task, paired with the S6 `pilot-s0-oracle` runs (`deepseek-flash`). Commands: `python scripts/run_model_comparison.py --variant v4pro`, `python scripts/compare_models.py`; outputs `runs/analysis/model_comparison.{json,md}`.
+- Both arms passed 8/8. The comparison arm used 1,286,587 tokens total (mean 160,823/task) vs baseline 1,177,886 (147,236/task), per-task ratio median 0.987 (range 0.824–1.727); mean steps 22.88 vs 23.13, model calls 14.88 vs 16.50, tool calls 21.88 vs 22.13, mean execution-layer rework 1.00 vs 1.00, mean cache hit ratio 0.911 vs 0.908, mean TTFT 906.21 vs 1,498.03 ms (real API observations).
+- Stable vs variable: 8/8 tasks within ±20% for workflow node count, depth, max width, plan coverage and cache hit ratio; 7/8 for steps, model calls, tool calls and plan tokens; per-task total tokens (5/8), max prompt (4/8), execution-rework location (penguins 4→0, swe-001 1→4) and TTFT/latency/wall time vary more. Workflow topology and cache behavior are comparatively stable across models, while per-task token heavy tails and real-time latency depend more on model/service state. Historical baseline runs for iris/wine/gapminder used an 800k token cap vs 1M now, but observed tokens stayed below 800k (non-binding caveat). n=8, single seed, one run per task: descriptive only; does not change the flash main matrix, is not a S9 criterion, and does not expand the task family.
 
 ## Reproducibility rules
 

@@ -178,6 +178,36 @@ class PilotReportTests(unittest.TestCase):
         self.assertEqual(counts.get("stage_reopen"), 3)
         self.assertEqual(counts.get("plan_parse_retry"), 3)
         self.assertTrue(all(event.get("run_id") for event in report["rework_events"]))
+        self.assertEqual(report["summary"]["rework_execution_total"], report["summary"]["rework_total"])
+        self.assertEqual(report["summary"]["rework_interaction_total"], 0)
+        self.assertEqual(report["summary"]["rework_by_layer"]["interaction"]["count"], 0)
+        self.assertTrue(all(event.get("layer") == "execution" for event in report["rework_events"]))
+
+    def test_rework_layers_split_execution_and_interaction(self) -> None:
+        run_dir = self.runs_root / "l1-alpha-001-pilot-s0-oracle"
+        make_run(run_dir, status="pass", profile="oracle", tokens=700, stage_analysis_tokens=700)
+        events = [
+            {"type": "tool_call", "seq": 1, "tool": "python.local", "args": {"op": "run"}, "status": "error", "error": "boom"},
+            {"type": "human_gate_decision", "seq": 2, "gate_id": "pi_review", "decision": "reject", "gate_reject_reason": "fix_methods"},
+            {"type": "plan", "parse_retries": 1},
+        ]
+        write_trace(run_dir / "trace.jsonl", events)
+        report = pilot_report.load_report(self.runs_root, pattern="l1-*-pilot-s*-*")
+        summary = report["summary"]
+        self.assertEqual(summary["rework_execution_total"], 2)
+        self.assertEqual(summary["rework_interaction_total"], 1)
+        self.assertEqual(summary["rework_by_layer"]["execution"]["reason_counts"].get("tool_error"), 1)
+        self.assertEqual(summary["rework_by_layer"]["execution"]["reason_counts"].get("plan_parse_retry"), 1)
+        self.assertEqual(summary["rework_by_layer"]["interaction"]["reason_counts"], {"gate_rejection": 1})
+        self.assertEqual(summary["rework_by_layer"]["interaction"]["runs_with_rework"], 1)
+        row = report["rows"][0]
+        self.assertEqual(row["rework_execution_count"], 2)
+        self.assertEqual(row["rework_interaction_count"], 1)
+        self.assertEqual(row["rework_interaction_reasons"], {"gate_rejection": 1})
+        layers = {event["reason"]: event["layer"] for event in report["rework_events"]}
+        self.assertEqual(layers["tool_error"], "execution")
+        self.assertEqual(layers["plan_parse_retry"], "execution")
+        self.assertEqual(layers["gate_rejection"], "interaction")
 
     def test_outputs_deterministic_and_svgs_valid(self) -> None:
         self.build_fixture()

@@ -112,7 +112,7 @@ episode 的 `host` 配置；在 AutoDL 上跑时设成 `cloud_vm`，资源字段
 
 S6.5 用小样本真实模型 + 真实人工审批，校准模拟用户的拒绝率与返工量；不进入 S6 主矩阵。
 
-状态（2026-12-21 验收收尾）：12 条 S6.5 人工门 run 已补齐：10 pass / 1 fail / 1 error；2 条非 pass 是 2026-12-17 在 SHA/预算修复前跑出的 iris 旧 run（iris H1-01 旧 SHA 合同致 fail，按当前合同重评 pass 但历史状态仍 fail；iris H2-01 在 800k 预算耗尽 837,485 tokens，现为 1M 未重跑）。12 条 run 共 23 次人工门决定：13 approve / 4 reject / 6 edit，无超时，平均等待 68.76 s（最大 303.37 s）；`human_gate_log.json` 完整（12 runs/23 gates/23 decisions，拒绝率 0.1739）。4 次 reject 分别触发返工 333,348 / 592,113 / 421,610 / 204,191 tokens（12 条 run 人均 129,271.83）；`simulated_user_credibility` 仍 fail（两种模拟模式拒绝后人均返工 0，返工比值不可计算；edit 未计入返工），按现状收尾并作为已知局限保留，不据此扩展任务族。
+状态（2026-12-21 验收收尾）：12 条 S6.5 人工门 run 已补齐：10 pass / 1 fail / 1 error；2 条非 pass 是 2026-12-17 在 SHA/预算修复前跑出的 iris 旧 run（iris H1-01 旧 SHA 合同致 fail，按当前合同重评 pass 但历史状态仍 fail；iris H2-01 在 800k 预算耗尽 837,485 tokens，现为 1M 未重跑）。12 条 run 共 23 次人工门决定：13 approve / 4 reject / 6 edit，无超时，平均等待 68.76 s（最大 303.37 s）；`human_gate_log.json` 完整（12 runs/23 gates/23 decisions，拒绝率 0.1739）。4 次 reject 分别触发返工 333,348 / 592,113 / 421,610 / 204,191 tokens（12 条 run 人均 129,271.83）；`simulated_user_credibility` 仍 fail（两种模拟模式拒绝后人均返工 0，返工比值不可计算；edit 未计入返工）。2026-12-22 起该 fail 仅作为已知局限记录、不阻塞主线（见下文 S9 段）。
 
 ```powershell
 # 生成 2 题 × 2 位匿名审批者(H1/H2) × 3 次 = 12 条配置（已生成可直接用 --force 重建）
@@ -276,8 +276,9 @@ episode 的 `trace.jsonl` 所在目录（即 `trace.jsonl` 的同级文件）。
 .venv\Scripts\python.exe scripts\s9_go_nogo.py
 ```
 
-`pilot_report.py` 扫描 `runs/l1-*-pilot-s*-*`，写 `runs/analysis/pilot_report.json` / `.md` 与 4 张 SVG（计划 vs 执行、阶段瀑布+门等待、返工/偏离、阶段与请求负载）；`s9_go_nogo.py` 读取该报告、最新校准与差分探针报告，以及 `runs/analysis/s8_replay_report.json`（若存在），按 6 条判据（原 5 条 + `s8_engine_replay`）写 `runs/analysis/s9_go_nogo.json` / `.md`。当前决策为 `no_go_fix_measurement`：`simulated_user_credibility` 为 `fail`（`collect_human_gate_log.py` 已生成 `runs/analysis/human_gate_log.json`，12 条人工 run 中 11 条可用；human 人均 `rework_tokens` 129,271.83（penguins 104,300.17、iris 66,669.6），而 `scripted_user`/`llm_user` 均为 0，`rework_tokens_ratio` 无法计算；拒绝率差 0.1795/0.0833/0.2 均在阈值内）；`tool_utilization` 为 `pass_with_warning`（pool20 干扰工具调用 9/426 = 2.11% < 5%）；`s8_engine_replay` 为 `pass`（S8 报告完整；缺失时为 `not_checked`，不完整时为 `fail`）；`workflow_signal`、`calibration_signal`、`capability_load_separation` 为 `pass`；`scope_skipped` 为空。样本小，仅作描述性核对。
+`pilot_report.py` 扫描 `runs/l1-*-pilot-s*-*`，写 `runs/analysis/pilot_report.json` / `.md` 与 4 张 SVG（计划 vs 执行、阶段瀑布+门等待、返工/偏离、阶段与请求负载）。返工分两层：**执行层（任务内生试错）**=`tool_error`/`repeated_validation`/`repeated_execution`/`repeated_read`/`repeated_tool_call`/`stage_reopen`/`plan_parse_retry`，**交互层（外部审批打回）**=`gate_rejection`；分类器在 `runner/workflow.py` 的 `classify_rework`，`workflow.json` 的 `derived.rework`/`summary` 与 `pilot_report` 的每行/汇总都带分层字段（`rework_execution_*` / `rework_interaction_*`），旧 `rework_*` 合并字段保留兼容。当前 32 条 pilot：合计 43 事件 = 执行层 33（4 类）+ 交互层 10（`gate_rejection`）。
 
+`s9_go_nogo.py` 读取该报告、最新校准与差分探针报告，以及 `runs/analysis/s8_replay_report.json`（若存在），按 6 条判据（原 5 条 + `s8_engine_replay`）写 `runs/analysis/s9_go_nogo.json` / `.md`。当前决策为 `no_go_for_expansion_pending_checks`：`failed_criteria` 为空；`simulated_user_credibility` 为 `fail` 但列入 `known_limitations`（不阻塞主线；`collect_human_gate_log.py` 已生成 `runs/analysis/human_gate_log.json`，12 条人工 run 中 11 条可用；human 人均 `rework_tokens` 129,271.83，而 `scripted_user`/`llm_user` 均为 0，`rework_tokens_ratio` 无法计算；拒绝率差 0.1795/0.0833/0.2 均在阈值内）；`tool_utilization` 为 `pass_with_warning`（pool20 干扰工具调用 9/426 = 2.11% < 5%）仍是 pending check 的原因；`s8_engine_replay` 为 `pass`（S8 报告完整；缺失时为 `not_checked`，不完整时为 `fail`）；`workflow_signal`、`calibration_signal`、`capability_load_separation` 为 `pass`；`scope_skipped` 为空。样本小，仅作描述性核对。
 ## S8 引擎侧回放
 
 ```powershell
@@ -293,6 +294,15 @@ python run_s8_replay.py --bundle replay_bundle --stage pace --out out/pace_resul
 
 `prepare_s8_replay.py` 从 32 条 pilot 中分层选 24 条轨迹（SWE 12 + 科研 12）和 S5 探针 12 组参数，写 `runs/_s8/replay_bundle/{manifest.json,traces.jsonl,groups.jsonl}`（本批 465 个逻辑请求、4 条真实节奏轨迹）；`run_s8_replay.py` 只依赖标准库，按 trace 头部历史 `tool_schema_json` 回放，`max_tokens=1`、`temperature=0`，每条轨迹/组前调用 `/reset_prefix_cache`，上下文超长记 `skipped_context_overflow` 不截断；`collect_s8_report.py` 读取 bundle、结果文件、vLLM 日志与 `requirements.lock.txt`，写 `runs/analysis/s8_replay_report.{json,md}` 并做 13 项验收检查。最新真实结果（S8 报告 `complete=true`）：RTX 4090 24564 MiB、驱动 570.124.04、CUDA 12.8、Python 3.12.3、vLLM 0.11.0、Qwen2.5-7B-Instruct、`max_model_len=32768`、`max_num_seqs` stage A=1 / stage C=8、`gpu_memory_utilization=0.9`（由 vLLM 0.11.0 默认值推导，日志未列于 non-default args）、`enable_prefix_caching=true`、KV cache 123,776 tokens；24/24 轨迹 465/465 请求（ok 457、error 2、skipped_context_overflow 6）、12/12 组 48/48 请求全 ok 且 12/12 命中 warm 缓存、4/4 真实节奏流 92/92 请求且 `observed_queueing=true`（4/339 采样 waiting>0，最大 2）；trace 总体 prefix hit rate 0.93，warm TTFT p50 的跨 run 中位数 153.848 ms（cold 无数据）；声明税示例 iris：oracle/pool20/pool40 的 cold prompt 641/1731/3184 tokens、cold TTFT 109.748/208.370/370.513 ms、warm TTFT p50 40.681/47.821/59.731 ms。2 条 error 是 `l1-wine-001-pilot-s1-pool20` 历史 `tool_call` 的 `arguments` 字符串不是合法 JSON，服务端回放时 HTTP 400；6 条超长均为 `l1-iris-001-pilot-s1-oracle` 超过 32768 上下文（32773–37100 tokens），均如实计入而未静默丢样。模型 revision `a09a35458c702b33eeacc393d103063234e8bc28` 由 Hugging Face API 外部查询补充（`recorded_on_host=false`），报告已注明该局限；TTFT 为 `max_tokens=1` 的 prefill 近似，Qwen tokenizer 与 DeepSeek trace token 不能直接等同，均为小样本描述性结果。
 
+## 跨模型小规模对比
+
+```powershell
+.venv\Scripts\python.exe scripts\run_model_comparison.py --variant v4pro   # 生成并运行 8 条 modelcmp-v4pro-s0-oracle
+.venv\Scripts\python.exe scripts\compare_models.py                       # 输出 runs/analysis/model_comparison.{json,md}
+```
+
+`run_model_comparison.py` 只改执行模型为 `deepseek-v4-pro`（planner 固定 `deepseek-chat`），其余同 S6 的 `pilot-s0-oracle`（seed 0、oracle、scripted_user lenient、limits/tools 取自 task）；`compare_models.py` 配对 `l1-*-pilot-s0-oracle` 与 `l1-*-modelcmp-v4pro-s0-oracle`，校验模型/planner/seed/profile/gate/limits（iris/wine/gapminder 历史基线 800k vs 比较臂 1M 仅在观测 token 未触上限时记为 caveat），输出 28 个特征比值与模型级汇总。本批两臂均 8/8 pass：比较臂总 token 1,286,587（均值 160,823/题）vs 基线 1,177,886（147,236/题），逐题比值中位 0.987（0.824–1.727）；节点数/深度/最大宽度/计划覆盖率/缓存命中率 8/8 落在 ±20% 内，步数/模型调用/工具调用/规划 token 7/8；单题 token（5/8）、最大 prompt（4/8）、执行层返工位置、TTFT/延迟/墙钟波动更大；n=8、单 seed、每题 1 条，仅描述性。
+
 ## 目录
 
 ```text
@@ -300,7 +310,7 @@ code/
   runner/           # 编排器 / agent / tools / observe / eval
   tasks/            # 任务合同 + 初始 workspace（L0 三族 38 题 + 复杂任务试点）
   episodes/         # 运行配置（scripted / deepseek）+ 脚本化动作
-  tests/            # 冒烟、mocked OpenAI、工具、策略、服务生命周期、远端、阶段/人工门、S1–S5.5、workflow 导出、S6/S7/S9/S6.5/S8（243 条）
+  tests/            # 冒烟、mocked OpenAI、工具、策略、服务生命周期、远端、阶段/人工门、S1–S5.5、workflow 导出、S6/S7/S9/S6.5/S8/跨模型对比（252 条）
   scripts/          # 按任务族验收、审计、DAG 查看
   .vscode/          # 解释器与编码设置
   requirements.txt

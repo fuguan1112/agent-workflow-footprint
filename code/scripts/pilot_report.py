@@ -23,7 +23,12 @@ CODE_ROOT = Path(__file__).resolve().parents[1]
 if str(CODE_ROOT) not in sys.path:
     sys.path.insert(0, str(CODE_ROOT))
 
-from runner.workflow import build_workflow  # noqa: E402
+from runner.workflow import (  # noqa: E402
+    REWORK_LAYER,
+    REWORK_LAYERS,
+    build_workflow,
+    classify_rework,
+)
 
 RUNS_ROOT = CODE_ROOT / "runs"
 OUTPUT_DIR = RUNS_ROOT / "analysis"
@@ -58,6 +63,10 @@ REWORK_LABELS = {
     "repeated_tool_call": "重复工具调用",
     "stage_reopen": "阶段重开",
     "plan_parse_retry": "计划解析重试",
+}
+REWORK_LAYER_LABELS = {
+    "execution": "执行层（任务内生试错）",
+    "interaction": "交互层（外部审批打回）",
 }
 
 
@@ -132,49 +141,6 @@ def _rate(numerator: int, denominator: int) -> float | None:
 
 def _stage_sort_key(stage: str) -> tuple[int, str]:
     return (STAGE_ORDER.index(stage) if stage in STAGE_ORDER else len(STAGE_ORDER), stage)
-
-
-def classify_rework(events: list[dict[str, Any]], run_meta: dict[str, Any], evaluation: dict[str, Any]) -> dict[str, Any]:
-    """Heuristic rework events derived only from recorded trace evidence."""
-    reasons: Counter[str] = Counter()
-    details: list[dict[str, Any]] = []
-    seen_calls: dict[tuple[str, str], int | None] = {}
-    for event in events:
-        if event.get("type") != "tool_call":
-            continue
-        tool = str(event.get("tool") or "")
-        seq = _int(event.get("seq"))
-        if event.get("error"):
-            reasons["tool_error"] += 1
-            details.append({"reason": "tool_error", "seq": seq, "tool": tool, "detail": str(event.get("error"))[:160]})
-        args = json.dumps(event.get("args"), sort_keys=True, ensure_ascii=False)
-        key = (tool, args)
-        if key in seen_calls:
-            if tool in {"git.local", "pytest.local"}:
-                reason = "repeated_validation"
-            elif tool == "python.local":
-                reason = "repeated_execution"
-            elif tool == "filesystem.mcp":
-                reason = "repeated_read"
-            else:
-                reason = "repeated_tool_call"
-            reasons[reason] += 1
-            details.append({"reason": reason, "seq": seq, "tool": tool, "previous_seq": seen_calls[key]})
-        else:
-            seen_calls[key] = seq
-    stage_starts = Counter(e.get("stage") for e in events if e.get("type") == "stage_start")
-    for stage, count in sorted(stage_starts.items()):
-        if count > 1:
-            reasons["stage_reopen"] += count - 1
-            details.append({"reason": "stage_reopen", "stage": stage, "count": count})
-    for event in events:
-        if event.get("type") == "human_gate_decision" and event.get("decision") == "reject":
-            reasons["gate_rejection"] += 1
-            details.append({"reason": "gate_rejection", "gate_id": event.get("gate_id"), "detail": event.get("gate_reject_reason")})
-        if event.get("type") == "plan" and (_int(event.get("parse_retries")) or 0) > 0:
-            reasons["plan_parse_retry"] += _int(event.get("parse_retries")) or 0
-            details.append({"reason": "plan_parse_retry", "count": _int(event.get("parse_retries"))})
-    return {"reasons": dict(reasons), "count": sum(reasons.values()), "events": details}
 
 
 def _collect_load(workflow: dict[str, Any]) -> tuple[dict[str, Any], list[dict[str, Any]]]:
@@ -325,6 +291,10 @@ def collect_run_dir(run_dir: Path) -> dict[str, Any] | None:
         "rework_count": rework["count"],
         "rework_reasons": rework["reasons"],
         "rework_events": rework["events"],
+        "rework_execution_count": rework["by_layer"]["execution"]["count"],
+        "rework_interaction_count": rework["by_layer"]["interaction"]["count"],
+        "rework_execution_reasons": rework["by_layer"]["execution"]["reasons"],
+        "rework_interaction_reasons": rework["by_layer"]["interaction"]["reasons"],
         "model": summary.get("model") or run_meta.get("model"),
         "stage_rows": stage_rows,
         "request_rows": request_rows,
@@ -387,6 +357,21 @@ def build_report(details: list[dict[str, Any]], runs_root: Path = RUNS_ROOT, pat
     rework_counts: Counter[str] = Counter()
     for row in rows:
         rework_counts.update(row["rework_reasons"])
+    rework_by_layer: dict[str, Any] = {}
+    for layer in REWORK_LAYERS:
+        layer_reasons = {
+            reason: count for reason, count in rework_counts.most_common()
+            if REWORK_LAYER.get(reason) == layer
+        }
+        rework_by_layer[layer] = {
+            "count": sum(layer_reasons.values()),
+            "classes": len(layer_reasons),
+            "reason_counts": layer_reasons,
+            "runs_with_rework": sum(
+                1 for row in rows
+                if any(REWORK_LAYER.get(reason) == layer for reason in row["rework_reasons"])
+            ),
+        }
     rework_total = sum(rework_counts.values())
     top_reasons = rework_counts.most_common()
     top3 = sum(count for _, count in top_reasons[:3])
@@ -567,6 +552,9 @@ def build_report(details: list[dict[str, Any]], runs_root: Path = RUNS_ROOT, pat
             "plan_relation_counts": dict(sorted(plan_counts.items())),
             "rework_reason_counts": dict(rework_counts.most_common()),
             "rework_total": rework_total,
+            "rework_execution_total": rework_by_layer["execution"]["count"],
+            "rework_interaction_total": rework_by_layer["interaction"]["count"],
+            "rework_by_layer": rework_by_layer,
             "rework_top3_coverage": _rate(top3, rework_total),
             "rework_classes": len(rework_counts),
             "tool_profile_stats": tool_stats,
@@ -579,6 +567,8 @@ def build_report(details: list[dict[str, Any]], runs_root: Path = RUNS_ROOT, pat
                 "goodput_success_per_million_tokens": "该 profile 的 pass 数 /（全部运行 tokens / 1e6）",
                 "conditional_tokens": "仅对 status=pass 的运行计算 tokens 均值/中位数",
                 "error_vs_fail": "fail = 任务判定未通过；error = 运行在任务判定前失败（单独分桶）",
+                "rework_execution": "执行层任务内生试错：工具错误、重复校验/执行/读取/调用、阶段重开、计划解析重试；模型或程序在执行中自行纠错。",
+                "rework_interaction": "交互层外部审批打回：门决定为 reject；外部审批不通过后重新生成或返工。",
             },
         },
         "rows": rows,
@@ -860,8 +850,11 @@ def render_rework_deviation_svg(report: dict[str, Any]) -> str:
     width = 1120
     margin = 50
     summary = report.get("summary") or {}
-    parts = [_svg_text(margin, 28, "图 3. 返工分类与计划—执行偏离", size=16, weight="bold")]
-    parts.append(_svg_text(margin, 47, "返工原因是基于 trace 事件计算的启发式证据桶；偏离阈值为 plan_coverage < 0.8 或 depth_ratio > 1.5 或 order_violations > 0。", size=10, fill="#52606d"))
+    parts = [_svg_text(margin, 28, "图 3. 返工两层分类与计划—执行偏离", size=16, weight="bold")]
+    layers = summary.get("rework_by_layer") or {}
+    exec_total = (layers.get("execution") or {}).get("count", 0)
+    inter_total = (layers.get("interaction") or {}).get("count", 0)
+    parts.append(_svg_text(margin, 47, "返工原因是基于 trace 事件计算的启发式证据桶；执行层（任务内生试错）%d 个事件，交互层（外部审批打回）%d 个事件；偏离阈值 plan_coverage < 0.8 或 depth_ratio > 1.5 或 order_violations > 0。" % (exec_total, inter_total), size=10, fill="#52606d"))
     y_cursor = 78
     reasons = summary.get("rework_reason_counts") or {}
     parts.append(_svg_text(margin, y_cursor, "返工原因（%d 类，%d 个事件，前三类覆盖率 %s）" % (summary.get("rework_classes", 0), summary.get("rework_total", 0), summary.get("rework_top3_coverage")), size=12, weight="bold"))
@@ -880,7 +873,9 @@ def render_rework_deviation_svg(report: dict[str, Any]) -> str:
             y = y_cursor + idx * 26
             parts.append(_svg_text(margin, y + 15, _zh_label(REWORK_LABELS, reason), size=11))
             w = count / max_count * bar_w
-            parts.append(_svg_rect(bar_x, y, max(w, 1), 18, "#c53030", rx=2, opacity=0.85))
+            layer = REWORK_LAYER.get(str(reason), "execution")
+            color = "#c53030" if layer == "execution" else "#dd6b20"
+            parts.append(_svg_rect(bar_x, y, max(w, 1), 18, color, rx=2, opacity=0.85))
             run_set = sorted(set(reason_events.get(reason, [])))
             parts.append(_svg_text(bar_x + w + 6, y + 14, "%d 个事件 / %d 次运行" % (count, len(run_set)), size=10, fill="#52606d"))
         y_cursor += len(reasons) * 26 + 14
@@ -1096,10 +1091,16 @@ def render_markdown(report: dict[str, Any]) -> str:
     lines.append("")
     lines.append("类别数：%s；事件数：%s；前三类覆盖率：%s。" % (summary.get("rework_classes"), summary.get("rework_total"), _fmt_num(summary.get("rework_top3_coverage"), 4)))
     lines.append("")
-    lines.append("| 原因 | 事件数 |")
-    lines.append("| --- | ---: |")
+    layers = summary.get("rework_by_layer") or {}
+    for layer in REWORK_LAYERS:
+        data = layers.get(layer) or {}
+        lines.append("- %s：%s 个事件，%s 类，涉及 %s 次运行。" % (REWORK_LAYER_LABELS.get(layer, layer), data.get("count", 0), data.get("classes", 0), data.get("runs_with_rework", 0)))
+    lines.append("")
+    lines.append("| 层级 | 原因 | 事件数 |")
+    lines.append("| --- | --- | ---: |")
     for reason, count in (summary.get("rework_reason_counts") or {}).items():
-        lines.append("| %s（%s） | %s |" % (_zh_label(REWORK_LABELS, reason), reason, count))
+        layer = REWORK_LAYER.get(str(reason), "execution")
+        lines.append("| %s | %s（%s） | %s |" % (REWORK_LAYER_LABELS.get(layer, layer), _zh_label(REWORK_LABELS, reason), reason, count))
     lines.append("")
     lines.append("事件级证据（run_id、seq、tool 等）见 `pilot_report.json -> rework_events`。")
     lines.append("")

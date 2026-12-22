@@ -126,7 +126,7 @@ class S9HelpersTest(unittest.TestCase):
     def test_workflow_signal_passes_and_separates_errors(self) -> None:
         report = {"rows": [
             row("r1", "pass"),
-            row("r2", "fail", rework={"tool_error": 1}),
+            row("r2", "fail", rework={"tool_error": 1, "gate_rejection": 1}),
             row("r3", "pass", rework={"repeated_validation": 2}),
             row("r4", "pass", diverged=False, rework={"tool_error": 1, "repeated_execution": 1}),
             row("r5", "error", diverged=False, gate_wait_ms=None, gate_decision=None),
@@ -137,8 +137,12 @@ class S9HelpersTest(unittest.TestCase):
         self.assertEqual(result["error_runs"], 1)
         self.assertEqual(result["deviation_runs"], 3)
         self.assertEqual(result["deviation_ratio"], 0.75)
-        self.assertEqual(result["rework_total"], 5)
-        self.assertEqual(len(result["rework_counts"]), 3)
+        self.assertEqual(result["rework_total"], 6)
+        self.assertEqual(len(result["rework_counts"]), 4)
+        self.assertEqual(result["rework_by_layer"]["execution"]["count"], 5)
+        self.assertEqual(result["rework_by_layer"]["execution"]["classes"], 3)
+        self.assertEqual(result["rework_by_layer"]["interaction"]["count"], 1)
+        self.assertEqual(result["rework_by_layer"]["interaction"]["classes"], 1)
         self.assertEqual(result["gate_nonzero_wait_runs"], 4)
 
     def test_workflow_signal_fails_without_enough_rework_classes(self) -> None:
@@ -238,11 +242,29 @@ class S9HelpersTest(unittest.TestCase):
             "simulated_user_credibility": {"status": "fail"},
             "s8_engine_replay": {"status": "pass"},
         })
-        self.assertEqual(decision["decision"], "no_go_fix_measurement")
+        self.assertEqual(decision["decision"], "go_expand")
+        self.assertEqual(decision["failed_criteria"], [])
+        self.assertEqual(
+            [item["criterion"] for item in decision["known_limitations"]],
+            ["simulated_user_credibility"],
+        )
         joined = " ".join(decision["notes"])
         self.assertIn("S6.5 12 条人工门矩阵已补齐并验收", joined)
         self.assertIn("人均 rework_tokens=0", joined)
-        self.assertIn("不扩展任务族", joined)
+        self.assertIn("不扩展到新任务族", joined)
+
+    def test_other_blocking_failure_still_blocks(self) -> None:
+        decision = s9.decide({
+            "workflow_signal": {"status": "fail"},
+            "simulated_user_credibility": {"status": "fail"},
+            "s8_engine_replay": {"status": "pass"},
+        })
+        self.assertEqual(decision["decision"], "no_go_fix_measurement")
+        self.assertEqual(decision["failed_criteria"], ["workflow_signal"])
+        self.assertEqual(
+            [item["criterion"] for item in decision["known_limitations"]],
+            ["simulated_user_credibility"],
+        )
 
     def test_separation_tool_utilization_and_decision(self) -> None:
         report = {
