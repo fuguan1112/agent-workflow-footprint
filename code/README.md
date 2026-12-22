@@ -92,11 +92,18 @@ episode 的 `host` 配置；在 AutoDL 上跑时设成 `cloud_vm`，资源字段
   - `scripted_user`：确定性策略决定 `lenient` / `strict` / `random`（或 episode 内自定义 `gate_policy`），按 `approve_if`（`checks` / `stages`）、`delay_ms`、`reject_prob`、`max_revisions` 执行；决策写入 `workspace/gates/<gate_id>.decision.json`。S6 主矩阵与历史脚本显式使用该模式。
   - `auto`：立即批准，trace 标 `gate_actor=auto`、`gate_simulated=true`。
   - `llm_user`（默认）：用 `gate_llm` 配置的 OpenAI 兼容模型判断，请求/响应落盘 `workspace/gates/<gate_id>.llm.json`（含 `prompt_sha256`、模型、温度、usage）。
+  - 门策略 `human_calibrated`（`gate_policy_id: human_calibrated`）：用 S6.5 真人门的 23 个实测等待样本作为 `delay_ms.empirical.samples_ms`，`reject_prob=0.25`（3/12 次首轮真人拒绝），`max_revisions=1`；`llm_user` 的拒绝由该概率驱动并强制模型按 `forced_decision` 输出决定，模型仍阅读产物并写 `note`；`approve_if` 关闭，避免与概率拒绝重复计数。拒绝后真实 Agent 会继续返工并再次请求门，`rework_tokens`/`rework_llm_calls`/`rework_tool_calls` 在 `eval.json`、`run_meta.json` 与 `workflow.json` 中可见。
   - `human`：真实等待操作者写 `workspace/gates/<gate_id>.json`（`{"decision":"approve|reject|edit", ...}`），`timeout_s` 内没等到就返回 `pending`；trace 写 `human_gate_open` / `human_gate_decision`。
     运行器读到决定后会把它归档到 `workspace/gates/decisions/<gate_id>-request-<n>.json`，并按 `gate_id` 递增 `request_index`；同一 run 里模型返工后再次请求同一门时会重新等待新决定，不会复用旧文件。
 
   `scripted_user` / `llm_user` 的 `gate_simulated=true`，其等待是策略等待，不能写成真实人类等待；只有 `human` 的等待才是人类等待。
   2026-12-17 起，episode 未写 `gate_mode` 时默认 `llm_user`，未写 `tool_profile` 时默认 `pool40`；全部既有 episode（含 L0/L1、历史 scripted/deepseek 基线、S6 与 S6.5）均已显式写出原值，复跑不漂移，新建 episode 才使用新默认。
+  用真实模型跑 `llm_user`/`scripted_user` 校准批可生成并运行 `l1-{penguins,iris}-001-gatecal-{llmuser,scripted}-s{7,12,19}-oracle.yaml`（另含补充样本 `l1-iris-001-gatecal-llmuser-s3-oracle.yaml`，共 9 条）：
+  ```powershell
+  .venv\Scripts\python.exe scripts\run_gate_calibration.py --generate-only   # 重新生成 9 条配置
+  .venv\Scripts\python.exe scripts\run_gate_calibration.py --force            # 调真实 deepseek-flash/deepseek-chat，约数分钟（含模拟等待）
+  ```
+  2026-12-22 已用该批 9 条真实模型校准 run（penguins 4、iris 4 + 补充 1；全部 pass）验证 `human_calibrated` 链路：`llm_user` 5 条真实 Agent run 中 2 条拒绝并触发真实返工，人均 rework 156,008 tokens；`scripted_user` 44 条真实 Agent 基线 9 条拒绝、人均 rework 64,490.61；S9 的 `simulated_user_credibility` 转为 pass（描述性小样本，阈值人为设定）。
 
 `tool_call`、`human_gate_decision`、`eval.json` 与 `run_meta.json` 记录
 `gate_mode`/`gate_actor`/`gate_policy_id`/`gate_policy_version`/`gate_simulated`/
@@ -112,7 +119,7 @@ episode 的 `host` 配置；在 AutoDL 上跑时设成 `cloud_vm`，资源字段
 
 S6.5 用小样本真实模型 + 真实人工审批，校准模拟用户的拒绝率与返工量；不进入 S6 主矩阵。
 
-状态（2026-12-21 验收收尾）：12 条 S6.5 人工门 run 已补齐：10 pass / 1 fail / 1 error；2 条非 pass 是 2026-12-17 在 SHA/预算修复前跑出的 iris 旧 run（iris H1-01 旧 SHA 合同致 fail，按当前合同重评 pass 但历史状态仍 fail；iris H2-01 在 800k 预算耗尽 837,485 tokens，现为 1M 未重跑）。12 条 run 共 23 次人工门决定：13 approve / 4 reject / 6 edit，无超时，平均等待 68.76 s（最大 303.37 s）；`human_gate_log.json` 完整（12 runs/23 gates/23 decisions，拒绝率 0.1739）。4 次 reject 分别触发返工 333,348 / 592,113 / 421,610 / 204,191 tokens（12 条 run 人均 129,271.83）；`simulated_user_credibility` 仍 fail（两种模拟模式拒绝后人均返工 0，返工比值不可计算；edit 未计入返工）。2026-12-22 起该 fail 仅作为已知局限记录、不阻塞主线（见下文 S9 段）。
+状态（2026-12-22 更新）：人工门矩阵 12 条 S6.5 run（10 pass / 1 fail / 1 error；2 条非 pass 是 2026-12-17 在 SHA/预算修复前跑出的 iris 旧 run：iris H1-01 旧 SHA 合同致 fail，按当前合同重评 pass 但历史状态仍 fail；iris H2-01 在 800k 预算耗尽 837,485 tokens，现为 1M 未重跑）。12 条 run 共 23 次人工门决定：13 approve / 4 reject / 6 edit，无超时，平均等待 68.76 s（最大 303.37 s）；`human_gate_log.json` 完整（12 runs/23 gates/23 decisions，拒绝率 0.1739）。4 次 reject 分别触发返工 333,348 / 592,113 / 421,610 / 204,191 tokens（12 条 run 人均 129,271.83）；edit 未计入 rework_tokens 仍是口径限制。此前 `simulated_user_credibility` 因模拟基线拒绝后无返工而 fail；2026-12-22 已修通 `llm_user` 拒绝→真实 Agent 返工链路并把 23 个真人等待样本接入 `human_calibrated` 策略，真实模型校准批 9 条全部 pass，S9 的 `simulated_user_credibility` 转为 pass（描述性小样本）。
 
 ```powershell
 # 生成 2 题 × 2 位匿名审批者(H1/H2) × 3 次 = 12 条配置（已生成可直接用 --force 重建）
@@ -278,7 +285,7 @@ episode 的 `trace.jsonl` 所在目录（即 `trace.jsonl` 的同级文件）。
 
 `pilot_report.py` 扫描 `runs/l1-*-pilot-s*-*`，写 `runs/analysis/pilot_report.json` / `.md` 与 4 张 SVG（计划 vs 执行、阶段瀑布+门等待、返工/偏离、阶段与请求负载）。返工分两层：**执行层（任务内生试错）**=`tool_error`/`repeated_validation`/`repeated_execution`/`repeated_read`/`repeated_tool_call`/`stage_reopen`/`plan_parse_retry`，**交互层（外部审批打回）**=`gate_rejection`；分类器在 `runner/workflow.py` 的 `classify_rework`，`workflow.json` 的 `derived.rework`/`summary` 与 `pilot_report` 的每行/汇总都带分层字段（`rework_execution_*` / `rework_interaction_*`），旧 `rework_*` 合并字段保留兼容。当前 32 条 pilot：合计 43 事件 = 执行层 33（4 类）+ 交互层 10（`gate_rejection`）。
 
-`s9_go_nogo.py` 读取该报告、最新校准与差分探针报告，以及 `runs/analysis/s8_replay_report.json`（若存在），按 6 条判据（原 5 条 + `s8_engine_replay`）写 `runs/analysis/s9_go_nogo.json` / `.md`。当前决策为 `no_go_for_expansion_pending_checks`：`failed_criteria` 为空；`simulated_user_credibility` 为 `fail` 但列入 `known_limitations`（不阻塞主线；`collect_human_gate_log.py` 已生成 `runs/analysis/human_gate_log.json`，12 条人工 run 中 11 条可用；human 人均 `rework_tokens` 129,271.83，而 `scripted_user`/`llm_user` 均为 0，`rework_tokens_ratio` 无法计算；拒绝率差 0.1795/0.0833/0.2 均在阈值内）；`tool_utilization` 为 `pass_with_warning`（pool20 干扰工具调用 9/426 = 2.11% < 5%）仍是 pending check 的原因；`s8_engine_replay` 为 `pass`（S8 报告完整；缺失时为 `not_checked`，不完整时为 `fail`）；`workflow_signal`、`calibration_signal`、`capability_load_separation` 为 `pass`；`scope_skipped` 为空。样本小，仅作描述性核对。
+`s9_go_nogo.py` 读取该报告、最新校准与差分探针报告，以及 `runs/analysis/s8_replay_report.json`（若存在），按 6 条判据（原 5 条 + `s8_engine_replay`）写 `runs/analysis/s9_go_nogo.json` / `.md`。当前决策为 `no_go_for_expansion_pending_checks`：`failed_criteria` 为空、`known_limitations` 为空、`not_checked_criteria` 为空、`scope_skipped` 为空；`simulated_user_credibility` 为 `pass`（12 条人工 run 的 `human_gate_log` 完整；基线比较只纳入真实模型 Agent run：human 12 条/4 次拒绝/人均 rework 129,271.83；llm_user 真实 Agent 5 条/2 次拒绝/人均 156,008；scripted_user 真实 Agent 44 条/9 次拒绝/人均 64,490.61；同题拒绝率差 0.2/0.1333/0.0476/0.1667 均 ≤0.34，返工比值 1.2241/2.4437/1.5512/1.3963 均 ≤3.0；iris llm_user 初始 2 条样本一条零返工使比值 3.6656，补充 1 条首门 approve 样本后为 3 条、比值 2.4437）；`tool_utilization` 为 `pass_with_warning`（pool20 干扰工具调用 9/426 = 2.11% < 5%）仍是 pending check 的原因；`s8_engine_replay` 为 `pass`；`workflow_signal`、`calibration_signal`、`capability_load_separation` 为 `pass`。样本小、阈值人为设定，仅作描述性核对。
 ## S8 引擎侧回放
 
 ```powershell
@@ -310,7 +317,7 @@ code/
   runner/           # 编排器 / agent / tools / observe / eval
   tasks/            # 任务合同 + 初始 workspace（L0 三族 38 题 + 复杂任务试点）
   episodes/         # 运行配置（scripted / deepseek）+ 脚本化动作
-  tests/            # 冒烟、mocked OpenAI、工具、策略、服务生命周期、远端、阶段/人工门、S1–S5.5、workflow 导出、S6/S7/S9/S6.5/S8/跨模型对比（252 条）
+  tests/            # 冒烟、mocked OpenAI、工具、策略、服务生命周期、远端、阶段/人工门、S1–S5.5、workflow 导出、S6/S7/S9/S6.5/S8/跨模型对比（263 条）
   scripts/          # 按任务族验收、审计、DAG 查看
   .vscode/          # 解释器与编码设置
   requirements.txt

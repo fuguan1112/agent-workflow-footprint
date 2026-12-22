@@ -314,6 +314,36 @@ class S9RunTest(unittest.TestCase):
         self.assertEqual(result["samples_by_mode"]["llm_user"]["runs"], 1)
         self.assertFalse(result["checks"]["human_calibration_s6_5_present"])
 
+    def test_simulated_user_baseline_excludes_scripted_smoke_agents(self) -> None:
+        human_id = "l1-penguins-001-s65-H1-01"
+        write_json(self.tmp / human_id / "run_meta.json", {
+            "task_id": "l1-penguins-001", "gate_mode": "human", "gate_decision": "approve",
+            "rejection_count": 0, "rework_tokens": 0, "agent": {"kind": "openai"}, "llm_calls": 5,
+        })
+        write_json(self.tmp / human_id / "eval.json", {"status": "pass"})
+        write_json(self.tmp / "analysis" / "human_gate_log.json", {
+            "runs": [{"run_id": human_id, "gates": [{"gate_id": "pi_review", "decision": "approve"}]}],
+            "summary": {"complete": True},
+        })
+        write_json(self.tmp / "l1-penguins-001-gate-random-s0" / "run_meta.json", {
+            "task_id": "l1-penguins-001", "gate_mode": "scripted_user", "gate_decision": "reject",
+            "rejection_count": 1, "rework_tokens": 0, "agent": {"kind": "scripted"}, "llm_calls": 0,
+        })
+        write_json(self.tmp / "l1-penguins-001-gate-random-s0" / "eval.json", {"status": "fail"})
+        write_json(self.tmp / "l1-penguins-001-pilot-s0-oracle" / "run_meta.json", {
+            "task_id": "l1-penguins-001", "gate_mode": "scripted_user", "gate_decision": "approve",
+            "rejection_count": 0, "rework_tokens": 0, "agent": {"kind": "openai"}, "llm_calls": 10,
+        })
+        write_json(self.tmp / "l1-penguins-001-pilot-s0-oracle" / "eval.json", {"status": "pass"})
+        result = s9.analyze_simulated_user({"rows": []}, self.tmp)
+        scripted = [c for c in result["comparisons"] if c["baseline_mode"] == "scripted_user"][0]
+        self.assertEqual(scripted["human_runs"], 1)
+        self.assertEqual(scripted["baseline_runs"], 1)
+        self.assertEqual(scripted["baseline_scripted_agent_runs_excluded"], 1)
+        self.assertEqual(result["samples_by_mode"]["scripted_user"]["runs"], 2)
+        self.assertEqual(result["samples_by_mode"]["scripted_user"]["real_agent_runs"], 1)
+        self.assertEqual(result["samples_by_mode"]["human"]["real_agent_runs"], 1)
+
     def test_main_writes_deterministic_outputs(self) -> None:
         write_json(self.tmp / "pilot_report.json", {"rows": [row("r1", "pass")]})
         write_json(self.tmp / "cal.json", {"summary": {"rows": [

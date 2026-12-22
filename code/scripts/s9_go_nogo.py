@@ -673,6 +673,12 @@ def _sample_simulated_user_runs(runs_root: Path) -> list[dict[str, Any]]:
             "rework_tool_calls": _first_value(
                 run_meta.get("rework_tool_calls"), evaluation.get("rework_tool_calls")
             ),
+            "agent_kind": (
+                run_meta.get("agent", {}).get("kind")
+                if isinstance(run_meta.get("agent"), dict)
+                else evaluation.get("agent_kind")
+            ),
+            "llm_calls": _first_value(run_meta.get("llm_calls"), evaluation.get("llm_calls")),
             "status": evaluation.get("status"),
         })
     return samples
@@ -688,6 +694,13 @@ def _reject_rate(group: list[dict[str, Any]]) -> float | None:
         or (_num(sample.get("rejection_count")) or 0.0) > 0
     )
     return rejects / len(group)
+
+
+def _is_real_agent_sample(sample: dict[str, Any]) -> bool:
+    """True for runs driven by a real model agent, not a scripted smoke agent."""
+    agent_kind = sample.get("agent_kind")
+    llm_calls = _num(sample.get("llm_calls")) or 0.0
+    return agent_kind != "scripted" and llm_calls > 0
 
 
 def _mean_rework_tokens(group: list[dict[str, Any]]) -> float | None:
@@ -713,17 +726,20 @@ def _compare_human_task(
     human_group: list[dict[str, Any]],
     baseline_group: list[dict[str, Any]],
     baseline_mode: str,
+    excluded_baseline_runs: int = 0,
 ) -> dict[str, Any]:
     entry: dict[str, Any] = {
         "task_id": task_id,
         "baseline_mode": baseline_mode,
         "human_runs": len(human_group),
         "baseline_runs": len(baseline_group),
+        "baseline_filter": "real_model_agent_only",
+        "baseline_scripted_agent_runs_excluded": excluded_baseline_runs,
     }
     if not baseline_group:
         entry.update({
             "comparable": False,
-            "reason": "baseline_missing",
+            "reason": "baseline_missing_real_agent" if excluded_baseline_runs else "baseline_missing",
             "reject_rate_within_threshold": False,
             "rework_ratio_within_threshold": False,
         })
@@ -774,13 +790,24 @@ def analyze_simulated_user(report: dict[str, Any], runs_root: Path) -> dict[str,
         )
         decided = [s for s in group if s.get("gate_decision") in {"approve", "reject", "edit"}]
         mean_rework = _mean_rework_tokens(group)
+        real_group = [s for s in group if _is_real_agent_sample(s)]
+        real_rejects = sum(
+            1
+            for s in real_group
+            if s.get("gate_decision") == "reject" or (_num(s.get("rejection_count")) or 0.0) > 0
+        )
+        real_mean_rework = _mean_rework_tokens(real_group)
         by_mode[mode] = {
             "runs": len(group),
+            "real_agent_runs": len(real_group),
             "rejects": rejects,
             "approve_or_no_reject": len(group) - rejects,
             "reject_rate": round(rejects / len(group), 4) if group else None,
+            "real_agent_rejects": real_rejects,
+            "real_agent_reject_rate": round(real_rejects / len(real_group), 4) if real_group else None,
             "decided_runs": len(decided),
             "mean_rework_tokens": round(mean_rework, 4) if mean_rework is not None else None,
+            "real_agent_mean_rework_tokens": round(real_mean_rework, 4) if real_mean_rework is not None else None,
         }
     usable = [
         sample
@@ -795,13 +822,17 @@ def analyze_simulated_user(report: dict[str, Any], runs_root: Path) -> dict[str,
     for task_id in human_tasks:
         human_group = [s for s in human_decided if s.get("task_id") == task_id]
         for baseline_mode in ("scripted_user", "llm_user"):
-            baseline_group = [
+            baseline_candidates = [
                 s
                 for s in usable
                 if s.get("gate_mode") == baseline_mode and s.get("task_id") == task_id
             ]
+            baseline_group = [s for s in baseline_candidates if _is_real_agent_sample(s)]
             comparisons.append(
-                _compare_human_task(task_id, human_group, baseline_group, baseline_mode)
+                _compare_human_task(
+                    task_id, human_group, baseline_group, baseline_mode,
+                    len(baseline_candidates) - len(baseline_group),
+                )
             )
     all_comparable = bool(comparisons) and all(
         entry.get("comparable") is True for entry in comparisons
@@ -840,6 +871,7 @@ def analyze_simulated_user(report: dict[str, Any], runs_root: Path) -> dict[str,
         note_parts = [
             f"S6.5 小样本描述性校准：human 决策 n={len(human_decided)}，human_gate_log 门记录 n={log_gate_entries}。",
             "仅与同题 scripted_user/llm_user 基线比较拒绝率差（阈值 ≤0.34）与人均 rework_tokens 比值（max/min，阈值 ≤3.0）；阈值是人为设定，样本小，只作描述性核对，不能当作统计显著性结论。",
+            "基线比较只纳入真实模型驱动的 agent run（排除 scripted smoke agent），避免 0 返工脚本样本稀释基线。",
             "S6 等待为模拟用户等待，S6.5 为真人审批等待。",
         ]
         if not log_complete:

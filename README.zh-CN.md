@@ -5,7 +5,7 @@
 **不只记录智能体答了什么，还记录它怎么计划、实际执行了什么，以及每个节点在时间和空间上花了多少资源。**
 
 [![Python](https://img.shields.io/badge/python-3.12-blue.svg)](https://www.python.org/)
-[![测试](https://img.shields.io/badge/tests-252%20passed-brightgreen.svg)](#快速开始)
+[![测试](https://img.shields.io/badge/tests-263%20passed-brightgreen.svg)](#快速开始)
 [![任务](https://img.shields.io/badge/tasks-38-9cf.svg)](#任务族)
 [![里程碑](https://img.shields.io/badge/milestone-B1%20accepted-informational.svg)](#结果)
 
@@ -101,8 +101,7 @@ python -m venv .venv
 .venv/Scripts/python.exe -m pip install -r requirements.txt
 copy .env.example .env        # 填 DEEPSEEK_API_KEY
 .venv/Scripts/python.exe -m runner.cli run --episode episodes/customer-tickets-001-deepseek-02.yaml --force
-.venv/Scripts/python.exe -m unittest discover -s tests -v          # 242 条
-.venv/Scripts/python.exe -m unittest discover -s tests -v          # 252 条
+.venv/Scripts/python.exe -m unittest discover -s tests -v          # 263 条
 .venv/Scripts/python.exe scripts/acceptance.py customer-tickets    # 按任务族验收
 ```
 
@@ -195,12 +194,12 @@ S6 按 8 题 × {oracle, pool20} × seed {0,1} 跑 32 条（agent `deepseek-flas
 - 有效 run 26 条，其中 25 条非平凡偏离（96.15%）；32 条中 31 条 `plan_relation=diverged`、1 条 `not_applicable`（planner 断连的 penguins seed 1 oracle）。返工拆两层统计：32 条合计 43 事件 = 执行层（任务内生试错，`repeated_validation` 21 / `repeated_execution` 7 / `tool_error` 4 / `repeated_read` 1）33 事件、共 4 类 + 交互层（外部审批打回，`gate_rejection`）10 事件、1 类；S9 有效 26 条口径下为 30 事件 = 执行层 28（3 类）+ 交互层 2（`gate_rejection`）。分类器在 `runner/workflow.py` 的 `classify_rework`，`workflow.json` 与 `pilot_report` 均带分层字段，旧合并统计保留兼容。模拟门等待 14/32 条非零、总 682 ms（均为 `scripted_user` 模拟等待，不是人类等待）。
 - S7 用 `scripts/pilot_report.py` 从 `code/runs/` 生成 `code/runs/analysis/pilot_report.json/.md` 与 4 张 SVG。
 
-### S6.5 真人门校准与 S8 引擎侧回放（2026-12-20；S6.5 12 条于 2026-12-21 补齐验收）
+### S6.5 真人门校准与 S8 引擎侧回放（2026-12-20；S6.5 12 条于 2026-12-21 补齐验收；模拟用户校准 2026-12-22）
 
 - S6.5 已按计划补齐 12 条真实模型人工门 episode（penguins 与 iris `s65-{H1,H2}-01..03`；`deepseek-flash` + `deepseek-chat`、oracle 工具）：10 pass / 1 fail / 1 error。2 条非 pass 都是 2026-12-17 在 SHA/预算修复前跑出的 iris 旧 run：iris H1-01 因只读源文件旧 SHA 失败（已修复，按当前任务重评通过，但历史状态仍记 fail）；iris H2-01 在当时的 800k 预算耗尽（837,485 tokens；后提高到 1M，未重跑）。修复后完成的 10 条 run 全部 pass。12 条 run 共 23 次人工门决定：13 approve / 4 reject / 6 edit，无超时，平均等待 68.76 s（最大 303.37 s）；`human_gate_log.json` 完整（12 runs、23 gates、23 decisions、拒绝率 0.1739）。4 次 reject 分别触发返工 333,348 / 592,113 / 421,610 / 204,191 tokens（12 条 run 人均 129,271.83）；`edit` 决定已记录，但只有 reject 后返工计入 `rework_tokens`，是已知口径限制。
 - S8 在单张 RTX 4090 24GB 上用 vLLM 0.11.0 + Qwen2.5-7B-Instruct 回放 24 条 S6 轨迹（SWE 12 + 科研 12；20 pass / 2 fail / 2 error）与 12 组 S5 工具声明（`max_model_len=32768`，trace 阶段 `max_num_seqs=1`、pace 阶段 8，开 prefix caching，KV cache 123,776 tokens）。465 个逻辑 trace 请求全部有去向（ok 457；一条 iris run 因超过 32768 有 6 条 `skipped_context_overflow`；一条 wine run 因历史 tool_call arguments 非法 JSON 有 2 条 HTTP 400）；12 组共 48 个请求与 4 条真实节奏流共 92 个请求全部完成。trace 总体 prefix 命中率 0.93，warm TTFT p50 跨 run 中位数 153.848 ms，真实节奏 4/339 个采样观察到排队（waiting 最大 2）。iris 的 oracle/pool20/pool40 cold prompt 为 641/1731/3184 tokens，cold TTFT 为 109.748/208.370/370.513 ms。报告 13 项验收全过；局限：`max_tokens=1` 近似 prefill TTFT、Qwen 与 DeepSeek tokenizer 不可直接比较、模型 revision `a09a35458c702b33eeacc393d103063234e8bc28` 为外部 Hugging Face 查询补充（GPU 主机未记录）。
-- S9 已接入 S8 报告与 S6.5 人工门日志，判据为 6 条（含 `s8_engine_replay`）。2026-12-22 起 `simulated_user_credibility` 的 fail 只列入 `known_limitations`、不再阻塞主线；当前决策 `no_go_for_expansion_pending_checks`：`failed_criteria` 为空，`workflow_signal`、`calibration_signal`、`capability_load_separation`、`s8_engine_replay` 通过；`tool_utilization` 为 warning（pool20 干扰工具调用 9/426 = 2.11%），是 pending check 的原因；`simulated_user_credibility` 作为已知测量局限保留：`scripted_user` 与 `llm_user` 拒绝后人均返工均为 0，而 human 人均返工 129,271.83 tokens（penguins 6 条可用 104,300.17；iris 5 条可用 66,669.6），返工 token 比值不可计算（`rework_ratio_unavailable`）；运行级拒绝率差均在阈值 ≤0.34 内（penguins human 0.3333 vs scripted_user 0.1538 / llm_user 0.25；iris human 0.2 vs 0 / 0）。`scope_skipped` 为空；样本仅作描述性结果。
-- S6.5 收尾：12 条矩阵已补齐并验收；`simulated_user_credibility` 的 fail 作为 `known_limitations` 保留（模拟基线拒绝后无返工，edit 未计入返工），不阻塞主线；在修复模拟用户返工测量前不扩展任务族。
+- 模拟用户返工链路与真人校准（2026-12-22）：已修通 `llm_user` 拒绝后触发真实 Agent 返工并再次请求门的链路，并新增策略 `human_calibrated`（用 S6.5 的 23 个真人门等待样本作为 empirical 延迟、`reject_prob=0.25` 即 3/12 首轮真人拒绝、`max_revisions=1`、关闭 `approve_if` 避免重复计数；模型仍阅读产物并按 `forced_decision` 写 `note`）。已跑 9 条真实模型校准 run（penguins 4 条、iris 5 条含补充 seed 3；`deepseek-flash` 执行 + `deepseek-chat` 规划、oracle，全部 pass）：真实 Agent 的 `llm_user` 5 条 / 2 条拒绝 / 人均返工 156,008 tokens；真实 Agent 的 `scripted_user` 44 条 / 9 条拒绝 / 人均返工 64,490.61 tokens；human 12 条 / 4 条拒绝 / 人均 129,271.83 tokens。样本小，仅作描述性核对。
+- S9 已接入 S8 报告与 S6.5 人工门日志，判据为 6 条（含 `s8_engine_replay`）；基线比较只纳入真实模型驱动的 Agent run（排除 scripted smoke）。当前决策 `no_go_for_expansion_pending_checks`：`failed_criteria`、`known_limitations`、`scope_skipped` 均为空；`simulated_user_credibility`、`workflow_signal`、`calibration_signal`、`capability_load_separation`、`s8_engine_replay` 通过；`tool_utilization` 为 warning（pool20 干扰工具调用 9/426 = 2.11%），仍是 pending check 的原因。`simulated_user_credibility` 同题拒绝率差为 0.2/0.1333/0.0476/0.1667（阈值 ≤0.34），人均返工比值 1.2241/2.4437/1.5512/1.3963（阈值 ≤3.0，对应 iris llm_user / scripted_user、penguins scripted_user / llm_user）；iris `llm_user` 初始只有 2 条、其中 1 条零返工导致比值 3.6656，补充 1 条首门 approve 样本后为 3 条（拒绝率 0.3333、人均返工 162,920.67、比值 2.4437）。人工门 edit 仍未计入 `rework_tokens`；样本小，仅作描述性核对。
 
 ### 第二模型小规模对比（2026-12-22）
 

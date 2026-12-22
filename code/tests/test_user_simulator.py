@@ -55,7 +55,7 @@ OUT_CHECKS = [
 
 class PolicyValidationTest(unittest.TestCase):
     def test_builtin_policies_validate_with_stage_lists(self) -> None:
-        self.assertEqual(policy_names(), ("lenient", "strict", "random"))
+        self.assertEqual(policy_names(), ("lenient", "strict", "random", "human_calibrated"))
         for name in policy_names():
             policy = resolve_policy(name)
             self.assertEqual(validate_policy(policy)["version"], "1")
@@ -101,6 +101,31 @@ class PolicyValidationTest(unittest.TestCase):
         self.assertEqual(first, second)
         self.assertTrue(all(0 <= value <= 400 for value in first))
         self.assertEqual(sample_delay_ms(7, _rng(0, 0, "g", 0)), 7.0)
+
+    def test_empirical_delay_sampling_and_validation(self) -> None:
+        spec = {"distribution": "empirical", "samples_ms": [0, 100, 300.5], "source": "unit"}
+        first = [sample_delay_ms(spec, _rng(0, 1, "g", i)) for i in range(5)]
+        second = [sample_delay_ms(spec, _rng(0, 1, "g", i)) for i in range(5)]
+        self.assertEqual(first, second)
+        self.assertTrue(all(value in {0.0, 100.0, 300.5} for value in first))
+        bad = resolve_policy("lenient")
+        bad["delay_ms"] = {"distribution": "empirical", "samples_ms": []}
+        with self.assertRaises(ValueError):
+            validate_policy(bad)
+        bad["delay_ms"] = {"distribution": "empirical", "samples_ms": [1, -2]}
+        with self.assertRaises(ValueError):
+            validate_policy(bad)
+
+    def test_human_calibrated_policy_embeds_s65_wait_samples(self) -> None:
+        policy = resolve_policy("human_calibrated")
+        delay = policy["delay_ms"]
+        self.assertEqual(delay["distribution"], "empirical")
+        self.assertEqual(len(delay["samples_ms"]), 23)
+        self.assertEqual(round(sum(delay["samples_ms"]) / len(delay["samples_ms"]), 1), 68760.1)
+        self.assertEqual(policy["reject_prob"], 0.25)
+        self.assertEqual(policy["max_revisions"], 1)
+        self.assertTrue(policy["force_policy_decision"])
+        self.assertEqual(policy["approve_if"], {"checks": "none"})
 
 
 class ApproveIfTest(unittest.TestCase):
@@ -244,6 +269,8 @@ class LLMUserTest(unittest.TestCase):
             prompt = json.loads(chat.call_args.args[0][1]["content"])
             self.assertEqual(prompt["gate_id"], "pi_review")
             self.assertEqual(prompt["task_prompt"], "Write a report.")
+            self.assertEqual(prompt["artifacts"][0]["path"], "report/out.txt")
+            self.assertIn("ok", prompt["artifacts"][0]["preview"])
             saved = json.loads((tmp / "gates" / "pi_review.llm.json").read_text(encoding="utf-8"))
             self.assertEqual(saved["raw_content"], response["choices"][0]["message"]["content"])
             self.assertEqual(saved["usage"], {"total_tokens": 12})
@@ -282,6 +309,68 @@ class LLMUserTest(unittest.TestCase):
             self.assertEqual([one["decision"], two["decision"]], ["reject", "approve"])
             self.assertEqual(two["note"], "max_revisions_reached")
             self.assertEqual(chat.call_count, 1)
+
+    def test_llm_user_approve_if_failure_forces_reject_despite_model_approve(self) -> None:
+        with scratch(self._testMethodName) as tmp:
+            policy = resolve_policy("human_calibrated")
+            policy["approve_if"] = {"checks": "all"}
+            policy["delay_ms"] = 0
+            user = self._make(tmp, policy)
+            response = {"choices": [{"message": {"content": "{\"decision\": \"approve\", \"note\": \"looks fine\"}"}}]}
+            with mock.patch.object(LLMUser, "_chat", return_value=response) as chat:
+                record = user.decide("pi_review")
+            self.assertEqual(chat.call_count, 1)
+            prompt = json.loads(chat.call_args.args[0][1]["content"])
+            self.assertEqual(prompt["forced_decision"], "reject")
+            self.assertEqual(record["decision"], "reject")
+            self.assertEqual(record["gate_reject_reason"], "approve_if_checks_failed")
+            self.assertEqual(record["note"], "looks fine")
+            self.assertEqual(record["forced_decision"], "reject")
+
+    def test_llm_user_stochastic_rejection_uses_policy_roll(self) -> None:
+        with scratch(self._testMethodName) as tmp:
+            write_artifact(tmp)
+            policy = resolve_policy("human_calibrated")
+            policy["reject_prob"] = 1.0
+            policy["delay_ms"] = 0
+            policy["max_revisions"] = 2
+            user = self._make(tmp, policy)
+            response = {"choices": [{"message": {"content": "{\"decision\": \"approve\", \"note\": \"fix the figure first\"}"}}]}
+            with mock.patch.object(LLMUser, "_chat", return_value=response) as chat:
+                record = user.decide("pi_review")
+            self.assertEqual(chat.call_count, 1)
+            self.assertEqual(record["decision"], "reject")
+            self.assertEqual(record["gate_reject_reason"], "stochastic_reject")
+            self.assertEqual(record["note"], "fix the figure first")
+
+    def test_llm_user_force_policy_decision_overrides_model_approve_or_reject(self) -> None:
+        with scratch(self._testMethodName) as tmp:
+            write_artifact(tmp)
+            policy = resolve_policy("human_calibrated")
+            policy["delay_ms"] = 0
+            user = self._make(tmp, policy)
+            response = {"choices": [{"message": {"content": "{\"decision\": \"reject\", \"note\": \"looks good actually\"}"}}]}
+            with mock.patch.object(LLMUser, "_chat", return_value=response) as chat:
+                record = user.decide("pi_review")
+            self.assertEqual(chat.call_count, 1)
+            prompt = json.loads(chat.call_args.args[0][1]["content"])
+            self.assertEqual(prompt["forced_decision"], "approve")
+            self.assertEqual(record["decision"], "approve")
+            self.assertEqual(record["note"], "looks good actually")
+
+    def test_llm_user_force_policy_approve_survives_unparseable_response(self) -> None:
+        with scratch(self._testMethodName) as tmp:
+            write_artifact(tmp)
+            policy = resolve_policy("human_calibrated")
+            policy["delay_ms"] = 0
+            user = self._make(tmp, policy)
+            garbage = {"choices": [{"message": {"content": "not json at all"}}]}
+            with mock.patch.object(LLMUser, "_chat", return_value=garbage):
+                record = user.decide("pi_review")
+            self.assertEqual(record["decision"], "approve")
+            self.assertEqual(record["gate_reject_reason"], None)
+            self.assertEqual(record["note"], "approved")
+            self.assertEqual(record["forced_decision"], "approve")
 
 
 class GateModeEndToEndTest(unittest.TestCase):

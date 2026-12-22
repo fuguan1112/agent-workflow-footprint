@@ -67,6 +67,31 @@ GATE_POLICIES: dict[str, dict[str, Any]] = {
         "feedback_style": "random_note",
         "seed": 0,
     },
+    # Empirical wait distribution and first-gate rejection rate measured from
+    # the S6.5 human gate matrix (12 runs, 23 decisions, 2026-12-17).  The
+    # reviewer always sees the task artifacts; stochastic rejection is the
+    # calibrated reviewer discretion component.
+    "human_calibrated": {
+        "version": "1",
+        "approve_if": {"checks": "none"},
+        "reject_prob": 0.25,
+        "force_policy_decision": True,
+        "delay_ms": {
+            "distribution": "empirical",
+            "samples_ms": [
+                30337.468, 107820.406, 16567.254, 86581.353, 87081.84,
+                63481.901, 33877.079, 231959.795, 4765.031, 34386.877,
+                21088.65, 51199.214, 8284.944, 303371.113, 25071.77,
+                84480.447, 149168.756, 49448.723, 10538.544, 20081.91,
+                145063.278, 11044.397, 5780.497,
+            ],
+            "source": "S6.5 human_gate_log.json: 12 runs, 23 gate decisions (2026-12-17)",
+            "reject_prob_source": "3/12 first-gate human rejections",
+        },
+        "max_revisions": 1,
+        "feedback_style": "checklist",
+        "seed": 0,
+    },
 }
 POLICY_NAMES = tuple(GATE_POLICIES)
 
@@ -149,8 +174,19 @@ def validate_policy(policy: Any, where: str = "gate_policy") -> dict[str, Any]:
                     raise ValueError(f"{where}.delay_ms.{key} must be a number")
             if "min_ms" in delay and "max_ms" in delay and float(delay["min_ms"]) > float(delay["max_ms"]):
                 raise ValueError(f"{where}.delay_ms min_ms cannot exceed max_ms")
+        elif distribution == "empirical":
+            samples = delay.get("samples_ms")
+            if not isinstance(samples, list) or not samples:
+                raise ValueError(f"{where}.delay_ms.samples_ms must be a non-empty list")
+            for index, value in enumerate(samples):
+                if not _is_number(value) or float(value) < 0:
+                    raise ValueError(
+                        f"{where}.delay_ms.samples_ms[{index}] must be a non-negative number"
+                    )
+            if "source" in delay and not isinstance(delay["source"], str):
+                raise ValueError(f"{where}.delay_ms.source must be a string")
         else:
-            raise ValueError(f"{where}.delay_ms.distribution must be fixed or lognormal")
+            raise ValueError(f"{where}.delay_ms.distribution must be fixed, lognormal or empirical")
     else:
         raise ValueError(f"{where}.delay_ms must be a number or an object")
     revisions = policy["max_revisions"]
@@ -183,6 +219,12 @@ def sample_delay_ms(spec: Any, rng: random.Random) -> float:
             if "max_ms" in spec:
                 value = min(float(spec["max_ms"]), value)
             return round(value, 3)
+        if distribution == "empirical":
+            samples = spec.get("samples_ms") or []
+            if not samples:
+                return 0.0
+            index = min(len(samples) - 1, int(rng.random() * len(samples)))
+            return round(float(samples[index]), 3)
     return 0.0
 
 
@@ -310,6 +352,16 @@ def _feedback(style: str, decision: str, reject_reason: str | None, detail: dict
     return reject_reason or "rejected"
 
 
+def _reject_reason_from_detail(detail: dict[str, Any]) -> str:
+    if detail.get("failed_checks"):
+        return "approve_if_checks_failed"
+    if detail.get("missing_checks"):
+        return "approve_if_checks_missing"
+    if detail.get("missing_stages"):
+        return "approve_if_stages_missing"
+    return "approve_if_failed"
+
+
 class ScriptedUser:
     """Deterministic policy reviewer used by gate_mode=scripted_user."""
 
@@ -347,14 +399,7 @@ class ScriptedUser:
         note = ""
         if not approve_ok:
             decision = "reject"
-            if detail.get("failed_checks"):
-                reject_reason = "approve_if_checks_failed"
-            elif detail.get("missing_checks"):
-                reject_reason = "approve_if_checks_missing"
-            elif detail.get("missing_stages"):
-                reject_reason = "approve_if_stages_missing"
-            else:
-                reject_reason = "approve_if_failed"
+            reject_reason = _reject_reason_from_detail(detail)
         elif prior_rejects >= max_revisions:
             decision = "approve"
             note = "max_revisions_reached"
@@ -403,7 +448,9 @@ class LLMUser:
     SYSTEM = (
         "You are a strict but fair PI reviewer for a computational research task. "
         "Decide whether the submitted work may pass the gate. Reply ONLY with a JSON "
-        "object: {\"decision\": \"approve\" or \"reject\", \"note\": \"...\"}."
+        "object: {\"decision\": \"approve\" or \"reject\", \"note\": \"...\"}. "
+        "If the context contains a non-null forced_decision, you MUST return that "
+        "decision and give a concrete, actionable note for the agent."
     )
 
     def __init__(
@@ -453,13 +500,46 @@ class LLMUser:
             raw = response.read().decode("utf-8", errors="replace")
         return json.loads(raw)
 
-    def _messages(self, gate_id: str, reason: str, approve_ok: bool, detail: dict[str, Any]) -> list[dict[str, Any]]:
+    def _artifact_previews(self, max_files: int = 6, max_chars: int = 1200) -> list[dict[str, Any]]:
+        from .human_gate import review_artifacts
+
+        previews: list[dict[str, Any]] = []
+        paths = review_artifacts(self.workspace)
+        if not paths:
+            report_dir = self.workspace / "report"
+            if report_dir.is_dir():
+                paths = sorted(p for p in report_dir.rglob("*") if p.is_file())
+        for path in paths[:max_files]:
+            try:
+                raw = path.read_bytes()
+            except OSError:
+                continue
+            text = raw[:max_chars].decode("utf-8", errors="replace")
+            previews.append({
+                "path": str(path.relative_to(self.workspace)).replace("\\", "/"),
+                "bytes": len(raw),
+                "sha256": hashlib.sha256(raw).hexdigest(),
+                "truncated": len(raw) > max_chars,
+                "preview": text,
+            })
+        return previews
+
+    def _messages(
+        self,
+        gate_id: str,
+        reason: str,
+        approve_ok: bool,
+        detail: dict[str, Any],
+        forced_decision: str | None = None,
+    ) -> list[dict[str, Any]]:
         context = {
             "gate_id": gate_id,
             "reason": reason,
             "task_prompt": self.task_prompt[:4000],
             "artifact_checks_ok": approve_ok,
             "artifact_detail": detail,
+            "artifacts": self._artifact_previews(),
+            "forced_decision": forced_decision,
             "policy": {
                 "approve_if": self.policy["approve_if"],
                 "reject_prob": self.policy["reject_prob"],
@@ -483,15 +563,24 @@ class LLMUser:
             self.policy["approve_if"], self.checks, self.workspace, self.trace_path,
         )
         max_revisions = int(self.policy["max_revisions"])
+        forced_decision: str | None = None
+        reject_reason: str | None = None
         if approve_ok and prior_rejects >= max_revisions:
             decision = "approve"
             note = "max_revisions_reached"
-            reject_reason: str | None = None
             raw_content = ""
             response_data: dict[str, Any] = {}
             prompt_sha = ""
         else:
-            messages = self._messages(gate_id, reason, approve_ok, detail)
+            if not approve_ok:
+                forced_decision = "reject"
+                reject_reason = _reject_reason_from_detail(detail)
+            elif rng.random() < float(self.policy["reject_prob"]):
+                forced_decision = "reject"
+                reject_reason = "stochastic_reject"
+            elif self.policy.get("force_policy_decision"):
+                forced_decision = "approve"
+            messages = self._messages(gate_id, reason, approve_ok, detail, forced_decision)
             prompt_blob = json.dumps(messages, ensure_ascii=False, sort_keys=True)
             prompt_sha = hashlib.sha256(prompt_blob.encode("utf-8")).hexdigest()
             self.last_prompt_sha256 = prompt_sha
@@ -502,9 +591,22 @@ class LLMUser:
                 raw_content = ""
             parsed = _parse_llm_decision(raw_content)
             if parsed is None:
+                if forced_decision == "approve":
+                    decision = "approve"
+                    reject_reason = None
+                    note = "approved"
+                else:
+                    decision = "reject"
+                    reject_reason = reject_reason or "llm_unparseable_response"
+                    note = "could not parse reviewer response"
+            elif forced_decision == "reject":
                 decision = "reject"
-                reject_reason = "llm_unparseable_response"
-                note = "could not parse reviewer response"
+                note = parsed.get("note") or _feedback(
+                    self.policy["feedback_style"], "reject", reject_reason or "reject", detail,
+                )
+            elif forced_decision == "approve":
+                decision = "approve"
+                note = parsed.get("note") or "approved"
             else:
                 decision = parsed["decision"]
                 note = parsed.get("note") or ""
@@ -531,6 +633,7 @@ class LLMUser:
             "response_model": response_data.get("model") if isinstance(response_data, dict) else None,
             "approve_if_ok": approve_ok,
             "approve_if_detail": detail,
+            "forced_decision": forced_decision,
             "wait_ms": elapsed_ms,
             "planned_delay_ms": planned_delay,
             "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
@@ -559,6 +662,7 @@ class LLMUser:
             "request_index": request_index,
             "approve_if_ok": approve_ok,
             "approve_if_detail": detail,
+            "forced_decision": forced_decision,
             "prompt_sha256": prompt_sha,
             "llm_model": self.model,
             "llm_temperature": self.temperature,

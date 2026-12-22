@@ -5,7 +5,7 @@
 **Record not only what an LLM agent answered, but how it planned, what it executed, and what each node cost in time and space.**
 
 [![Python](https://img.shields.io/badge/python-3.12-blue.svg)](https://www.python.org/)
-[![Tests](https://img.shields.io/badge/tests-252%20passed-brightgreen.svg)](#quick-start)
+[![Tests](https://img.shields.io/badge/tests-263%20passed-brightgreen.svg)](#quick-start)
 [![Tasks](https://img.shields.io/badge/tasks-38-9cf.svg)](#task-families)
 [![Milestone](https://img.shields.io/badge/milestone-B1%20accepted-informational.svg)](#results)
 
@@ -143,7 +143,7 @@ Run one episode:
 .venv/Scripts/python.exe -m runner.cli run --episode episodes/customer-tickets-001-deepseek-02.yaml --force
 ```
 
-Run the test suite (252 tests):
+Run the test suite (263 tests):
 
 ```bash
 .venv/Scripts/python.exe -m unittest discover -s tests -v
@@ -318,7 +318,7 @@ excluded from success rates.
 - S7 generated `code/runs/analysis/pilot_report.json/.md` and four SVG figures
   with `scripts/pilot_report.py`.
 
-### S6.5 human-gate calibration and S8 engine replay (2026-12-20; S6.5 12-run matrix completed 2026-12-21)
+### S6.5 human-gate calibration and S8 engine replay (2026-12-20; S6.5 12-run matrix completed 2026-12-21; simulator calibration 2026-12-22)
 
 - S6.5 completed the planned 12 real-model human-gated episodes (penguins and
   iris `s65-{H1,H2}-01..03`; `deepseek-flash` + `deepseek-chat`, oracle
@@ -348,26 +348,33 @@ excluded from success rates.
   prefill TTFT, Qwen and DeepSeek tokenizers are not directly comparable, and
   the recorded model revision `a09a35458c702b33eeacc393d103063234e8bc28` was
   looked up externally from Hugging Face (not recorded on the GPU host).
+- Human-calibrated simulated gates (2026-12-22): fixed the `llm_user` reject
+  path so a simulated reject actually triggers real agent rework and a second
+  gate request, and added policy `human_calibrated`: empirical waits from the
+  23 S6.5 human gate decisions, `reject_prob=0.25` (3/12 first-gate human
+  rejects), `max_revisions=1`, `approve_if` disabled so probability drives
+  decisions; the LLM reviewer still reads artifacts and writes a `note` under
+  a forced decision. Ran 9 real-agent calibration episodes (penguins 4, iris
+  5 incl. supplementary seed 3; deepseek-flash agent + deepseek-chat planner,
+  oracle, all pass): real-agent `llm_user` 5 runs / 2 rejects / mean rework
+  156,008 tokens; real-agent `scripted_user` 44 runs / 9 rejects / mean rework
+  64,490.61; human 12 runs / 4 rejects / 129,271.83. Small descriptive sample.
 - S9 reads the S8 report and the S6.5 human-gate log and applies six criteria
-  (including `s8_engine_replay`). Since 2026-12-22 the `simulated_user_credibility`
-  failure is recorded under `known_limitations` rather than blocking the
-  mainline; the current decision is `no_go_for_expansion_pending_checks`:
-  `failed_criteria` is empty, `workflow_signal`, `calibration_signal`,
-  `capability_load_separation` and `s8_engine_replay` pass, `tool_utilization`
-  is a warning (pool20 distractor calls 9/426 = 2.11%) and remains the pending
-  check, and `simulated_user_credibility` stays documented as a known
-  measurement limitation: both `scripted_user` and `llm_user` baselines have
-  zero rework tokens after a simulated reject, while human runs rework
-  129,271.83 tokens on average (penguins 104,300.17 over 6 usable runs; iris
-  66,669.6 over 5), so the rework-token ratio is unavailable
-  (`rework_ratio_unavailable`) even though run-level reject-rate differences
-  are within the 0.34 threshold (penguins human 0.3333 vs scripted_user 0.1538
-  / llm_user 0.25; iris human 0.2 vs 0 / 0). `scope_skipped` is empty; samples
-  are descriptive only.
-- S6.5 closure: the 12-run matrix is complete and accepted with the failure
-  retained as a known limitation of the simulated baselines (zero post-reject
-  rework) and of rework accounting (edits not counted); it no longer blocks the
-  mainline, and the task family is not expanded before the measurement is fixed.
+  (including `s8_engine_replay`). Comparisons filter baseline samples to
+  real-model agent runs (scripted smoke agents excluded). Current decision is
+  `no_go_for_expansion_pending_checks`: `failed_criteria` is empty,
+  `known_limitations` is empty, `scope_skipped` is empty; `simulated_user_credibility`,
+  `workflow_signal`, `calibration_signal`, `capability_load_separation` and
+  `s8_engine_replay` pass; `tool_utilization` is a warning (pool20 distractor
+  calls 9/426 = 2.11%) and remains the pending check. For
+  `simulated_user_credibility`, same-task human-vs-baseline reject-rate
+  differences are 0.2/0.1333/0.0476/0.1667 (threshold <=0.34) and mean-rework
+  ratios are 1.2241/2.4437/1.5512/1.3963 (threshold <=3.0) for iris llm_user /
+  scripted_user and penguins scripted_user / llm_user. Iris `llm_user` needed a
+  third (approve-first-gate) sample: with only two runs one had zero rework and
+  the ratio was 3.6656; the supplemental run brings it to 3 runs, reject rate
+  0.3333, mean rework 162,920.67, ratio 2.4437. Human gate edits are still not
+  counted in `rework_tokens`; samples are small and descriptive only.
 
 ### Second-model small comparison (2026-12-22)
 

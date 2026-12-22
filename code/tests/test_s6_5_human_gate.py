@@ -439,6 +439,8 @@ class S9HumanCalibrationTest(unittest.TestCase):
             "rework_tool_calls": 1 if rework else 0,
             "gate_wait_ms": 100.0,
             "task_id": "l1-penguins-001",
+            "agent": {"kind": "openai"},
+            "llm_calls": 5,
         }
         write_json(run_dir / "run_meta.json", payload)
         write_json(run_dir / "eval.json", {**payload, "status": "pass", "score": 1.0})
