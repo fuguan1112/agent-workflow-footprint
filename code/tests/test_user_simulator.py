@@ -606,6 +606,23 @@ class GateModeEndToEndTest(unittest.TestCase):
         self.assertEqual(summary["rework_tool_calls"], 1)
         self.assertEqual(summary["gate_simulated"], True)
 
+    def test_summarize_gate_events_counts_edit_rework_without_incrementing_rejects(self) -> None:
+        events = [
+            {"type": "human_gate_open", "gate_id": "g", "gate_mode": "human", "gate_simulated": False},
+            {"type": "human_gate_decision", "gate_id": "g", "decision": "edit", "wait_ms": 15.0},
+            {"type": "llm_call", "total_tokens": 42},
+            {"type": "tool_call", "tool": "python.local"},
+            {"type": "tool_call", "tool": "gate.request"},
+            {"type": "human_gate_open", "gate_id": "g"},
+            {"type": "human_gate_decision", "gate_id": "g", "decision": "approve", "wait_ms": 25.0},
+        ]
+        summary = summarize_gate_events(events)
+        self.assertEqual(summary["edits"], 1)
+        self.assertEqual(summary["rejection_count"], 0)
+        self.assertEqual(summary["rework_tokens"], 42)
+        self.assertEqual(summary["rework_llm_calls"], 1)
+        self.assertEqual(summary["rework_tool_calls"], 2)
+
 
 class GateAdapterModeTest(unittest.TestCase):
     def test_auto_and_scripted_decisions_are_written_to_workspace(self) -> None:

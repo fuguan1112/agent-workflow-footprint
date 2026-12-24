@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 from typing import Any
@@ -25,10 +26,50 @@ from runner.config import ROOT, load_dotenv  # noqa: E402
 from runner.orchestrator import run_episode  # noqa: E402
 from run_s6_matrix import LIMITS_BY_TASK, TASKS  # noqa: E402
 
-VARIANTS: dict[str, dict[str, str]] = {
+VARIANTS: dict[str, dict[str, Any]] = {
     "v4pro": {
         "agent_model": "deepseek-v4-pro",
         "label": "DeepSeek-V4-Pro",
+        "family": "deepseek",
+        "base_url": "https://api.deepseek.com",
+        "api_key_env": "DEEPSEEK_API_KEY",
+        "planner_provider": "deepseek",
+        "planner_model": "deepseek-chat",
+        "planner_base_url": "https://api.deepseek.com",
+        "planner_api_key_env": "DEEPSEEK_API_KEY",
+        "max_tokens": 8192,
+        "planner_max_tokens": 8192,
+        "engine_metrics": False,
+    },
+    "qwen7b": {
+        "agent_model": "Qwen2.5-7B-Instruct",
+        "label": "Qwen2.5-7B-Instruct (vLLM)",
+        "family": "qwen",
+        "base_url": "http://127.0.0.1:8000/v1",
+        "api_key_env": "VLLM_API_KEY",
+        "planner_provider": "vllm",
+        "planner_model": "Qwen2.5-7B-Instruct",
+        "planner_base_url": "http://127.0.0.1:8000/v1",
+        "planner_api_key_env": "VLLM_API_KEY",
+        "max_tokens": 4096,
+        "planner_max_tokens": 2048,
+        "engine_metrics": True,
+        "host": {"id": "autodl-gpu", "location": "cloud_vm", "role": "measurement"},
+    },
+    "qwen14b": {
+        "agent_model": "Qwen2.5-14B-Instruct",
+        "label": "Qwen2.5-14B-Instruct (vLLM)",
+        "family": "qwen",
+        "base_url": "http://127.0.0.1:8000/v1",
+        "api_key_env": "VLLM_API_KEY",
+        "planner_provider": "vllm",
+        "planner_model": "Qwen2.5-14B-Instruct",
+        "planner_base_url": "http://127.0.0.1:8000/v1",
+        "planner_api_key_env": "VLLM_API_KEY",
+        "max_tokens": 4096,
+        "planner_max_tokens": 2048,
+        "engine_metrics": True,
+        "host": {"id": "autodl-gpu", "location": "cloud_vm", "role": "measurement"},
     },
 }
 PLANNER_MODEL = "deepseek-chat"
@@ -36,91 +77,142 @@ SEED = 0
 PROFILE = "oracle"
 
 
-def episode_id(task_id: str, variant: str) -> str:
-    return f"{task_id}-modelcmp-{variant}-s{SEED}-{PROFILE}"
+def episode_id(
+    task_id: str,
+    variant: str,
+    seed: int = SEED,
+    profile: str = PROFILE,
+) -> str:
+    return f"{task_id}-modelcmp-{variant}-s{seed}-{profile}"
 
 
-def episode_path(task_id: str, variant: str) -> Path:
-    return ROOT / "episodes" / f"{episode_id(task_id, variant)}.yaml"
+def episode_path(
+    task_id: str,
+    variant: str,
+    seed: int = SEED,
+    profile: str = PROFILE,
+) -> Path:
+    return ROOT / "episodes" / f"{episode_id(task_id, variant, seed=seed, profile=profile)}.yaml"
 
 
-def build_episode(task_id: str, variant: str) -> dict[str, Any]:
+def build_episode(
+    task_id: str,
+    variant: str,
+    seed: int = SEED,
+    profile: str = PROFILE,
+) -> dict[str, Any]:
     spec = VARIANTS[variant]
     task_path = ROOT / "tasks" / task_id / "task.json"
     task = json.loads(task_path.read_text(encoding="utf-8"))
     limits = dict(LIMITS_BY_TASK.get(task_id, task.get("budget") or {}))
     limits.pop("max_usd", None)
-    return {
-        "episode_id": episode_id(task_id, variant),
+    episode: dict[str, Any] = {
+        "episode_id": episode_id(task_id, variant, seed=seed, profile=profile),
         "task": f"tasks/{task_id}/task.json",
         "agent": {
             "kind": "openai",
             "model": spec["agent_model"],
-            "base_url": "https://api.deepseek.com",
-            "api_key_env": "DEEPSEEK_API_KEY",
+            "base_url": spec.get("base_url", "https://api.deepseek.com"),
+            "api_key_env": spec.get("api_key_env", "DEEPSEEK_API_KEY"),
             "temperature": 0.2,
-            "max_tokens": 8192,
+            "max_tokens": int(spec.get("max_tokens", 8192)),
             "stream": True,
         },
         "planner": {
             "enabled": True,
-            "provider": "deepseek",
-            "model": PLANNER_MODEL,
-            "base_url": "https://api.deepseek.com",
-            "api_key_env": "DEEPSEEK_API_KEY",
+            "provider": spec.get("planner_provider", "deepseek"),
+            "model": spec.get("planner_model", PLANNER_MODEL),
+            "base_url": spec.get("planner_base_url", "https://api.deepseek.com"),
+            "api_key_env": spec.get("planner_api_key_env", "DEEPSEEK_API_KEY"),
             "temperature": 0.2,
-            "max_tokens": 8192,
+            "max_tokens": int(spec.get("planner_max_tokens", 8192)),
             "timeout_s": 120,
             "stream": True,
         },
-        "tool_profile": PROFILE,
+        "tool_profile": profile,
         "gate_mode": "scripted_user",
         "gate_policy_id": "lenient",
         "limits": limits,
         "sampling": {"hz": 50},
         "tools": list(task.get("tools") or []),
-        "seed": SEED,
+        "seed": seed,
         "parallelism": 1,
     }
+    if spec.get("engine_metrics"):
+        episode["engine_metrics"] = {"enabled": True, "interval_ms": 150}
+    if spec.get("host"):
+        host_cfg = dict(spec["host"])
+        env_host_id = os.environ.get("RUNNER_HOST_ID", "").strip()
+        if env_host_id:
+            host_cfg["id"] = env_host_id
+        env_gpu_name = os.environ.get("RUNNER_GPU_NAME", "").strip()
+        if env_gpu_name:
+            host_cfg["gpu"] = env_gpu_name
+        episode["host"] = host_cfg
+    return episode
 
 
-def ensure_episode(task_id: str, variant: str, force: bool = False) -> Path:
-    path = episode_path(task_id, variant)
+def ensure_episode(
+    task_id: str,
+    variant: str,
+    seed: int = SEED,
+    profile: str = PROFILE,
+    force: bool = False,
+) -> Path:
+    path = episode_path(task_id, variant, seed=seed, profile=profile)
     if path.exists() and not force:
         return path
-    spec = build_episode(task_id, variant)
+    spec = build_episode(task_id, variant, seed=seed, profile=profile)
     path.write_text(json.dumps(spec, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return path
 
 
-def run_dir_path(task_id: str, variant: str) -> Path:
-    return ROOT / "runs" / episode_id(task_id, variant)
+def run_dir_path(
+    task_id: str,
+    variant: str,
+    seed: int = SEED,
+    profile: str = PROFILE,
+) -> Path:
+    return ROOT / "runs" / episode_id(task_id, variant, seed=seed, profile=profile)
 
 
-def run_variant(variant: str, tasks: list[str] | None = None, force: bool = False) -> list[dict[str, Any]]:
+def run_variant(
+    variant: str,
+    tasks: list[str] | None = None,
+    seeds: tuple[int, ...] | list[int] = (SEED,),
+    force: bool = False,
+) -> list[dict[str, Any]]:
     load_dotenv(ROOT / ".env")
+    if VARIANTS[variant].get("api_key_env") == "VLLM_API_KEY":
+        os.environ.setdefault("VLLM_API_KEY", "EMPTY")
     results: list[dict[str, Any]] = []
-    for task_id in TASKS:
-        if tasks and task_id not in tasks:
-            continue
-        path = ensure_episode(task_id, variant)
-        run_dir = run_dir_path(task_id, variant)
-        if (run_dir / "eval.json").is_file() and not force:
-            results.append({"run_id": episode_id(task_id, variant), "action": "skipped-existing"})
-            print(f"[skip] {episode_id(task_id, variant)}", flush=True)
-            continue
-        print(f"[run] {episode_id(task_id, variant)}", flush=True)
-        result = run_episode(path, runs_dir=ROOT / "runs", force=force)
-        evaluation = result.get("eval") or {}
-        record = {
-            "run_id": episode_id(task_id, variant),
-            "action": "ran",
-            "eval_status": evaluation.get("status"),
-            "score": evaluation.get("score"),
-            "tokens": result.get("tokens"),
-        }
-        results.append(record)
-        print(f"[done] {episode_id(task_id, variant)} status={record['eval_status']} score={record['score']} tokens={record['tokens']}", flush=True)
+    for seed in seeds:
+        for task_id in TASKS:
+            if tasks and task_id not in tasks:
+                continue
+            ep_id = episode_id(task_id, variant, seed=seed)
+            path = ensure_episode(task_id, variant, seed=seed, force=force)
+            run_dir = run_dir_path(task_id, variant, seed=seed)
+            if (run_dir / "eval.json").is_file() and not force:
+                results.append({"run_id": ep_id, "action": "skipped-existing"})
+                print(f"[skip] {ep_id}", flush=True)
+                continue
+            print(f"[run] {ep_id}", flush=True)
+            result = run_episode(path, runs_dir=ROOT / "runs", force=force)
+            evaluation = result.get("eval") or {}
+            record = {
+                "run_id": ep_id,
+                "action": "ran",
+                "eval_status": evaluation.get("status"),
+                "score": evaluation.get("score"),
+                "tokens": result.get("tokens"),
+            }
+            results.append(record)
+            print(
+                f"[done] {ep_id} status={record['eval_status']} "
+                f"score={record['score']} tokens={record['tokens']}",
+                flush=True,
+            )
     return results
 
 
@@ -129,15 +221,21 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--variant", choices=sorted(VARIANTS), default="v4pro")
     parser.add_argument("--generate-only", action="store_true")
     parser.add_argument("--task", action="append", choices=TASKS)
+    parser.add_argument("--seed", action="append", type=int)
     parser.add_argument("--force", action="store_true")
     args = parser.parse_args(argv)
     tasks = args.task or list(TASKS)
+    seeds = tuple(args.seed) if args.seed else (SEED,)
     if args.generate_only:
-        paths = [str(ensure_episode(task_id, args.variant)) for task_id in tasks]
+        paths = [
+            str(ensure_episode(task_id, args.variant, seed=seed, force=args.force))
+            for seed in seeds
+            for task_id in tasks
+        ]
         print(json.dumps({"generated": paths}, ensure_ascii=False, indent=2))
         return 0
-    results = run_variant(args.variant, tasks=tasks, force=args.force)
-    print(json.dumps({"variant": args.variant, "results": results}, ensure_ascii=False, indent=2))
+    results = run_variant(args.variant, tasks=tasks, seeds=seeds, force=args.force)
+    print(json.dumps({"variant": args.variant, "seeds": list(seeds), "results": results}, ensure_ascii=False, indent=2))
     return 0
 
 

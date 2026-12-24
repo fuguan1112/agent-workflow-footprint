@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
-from .agent import _strip_fence, read_sse_completion
+from .agent import _strip_fence, read_sse_completion, shrink_max_tokens_from_http_error
 
 
 class PlannerError(RuntimeError):
@@ -163,6 +163,8 @@ class PlanResult:
     ttft_ms: float | None = None
     finish_reason: str | None = None
     truncated: bool = False
+    started_at_unix: float | None = None
+    ended_at_unix: float | None = None
 
 
 class Planner:
@@ -204,6 +206,8 @@ class Planner:
         self.timeout_s = float(cfg.get("timeout_s", 120))
         self.tool_names = {str(tool.get("name")) for tool in tools if tool.get("name")}
         self.last_ttft_ms: float | None = None
+        self.last_started_at_unix: float | None = None
+        self.last_ended_at_unix: float | None = None
         self._request_meta: dict[str, Any] = {}
 
     def _capture_request(self, body: dict[str, Any]) -> dict[str, Any]:
@@ -275,8 +279,14 @@ class Planner:
         url = f"{self.base_url}/chat/completions"
         raw: bytes | None = None
         stream_data: dict[str, Any] | None = None
+        max_attempts = max(1, int(self.cfg.get("stream_max_attempts", 5))) if stream else 3
+        fallback = bool(self.cfg.get("stream_fallback_to_non_stream", True))
+        last_stream_exc: Exception | None = None
+        shrunk = False
+        self.last_started_at_unix = round(time.time(), 6)
+        self.last_ended_at_unix = None
         t0 = time.perf_counter()
-        for attempt in range(3):
+        for attempt in range(max_attempts):
             self.last_ttft_ms = None
             request = urllib.request.Request(
                 url,
@@ -290,23 +300,56 @@ class Planner:
                         self.last_ttft_ms = ttft_ms
                     else:
                         raw = response.read()
+                last_stream_exc = None
                 break
             except urllib.error.HTTPError as exc:
-                if exc.code not in self.RETRYABLE_STATUS or attempt == 2:
+                if exc.code == 400 and not shrunk:
+                    new_max, _ = shrink_max_tokens_from_http_error(exc, body.get("max_tokens"))
+                    if new_max is not None:
+                        shrunk = True
+                        body["max_tokens"] = new_max
+                        if isinstance(self._request_meta, dict):
+                            self._request_meta["max_tokens"] = new_max
+                        payload = json.dumps(body).encode("utf-8")
+                        continue
+                if exc.code not in self.RETRYABLE_STATUS or attempt == max_attempts - 1:
                     raise PlannerError(f"planner HTTP {exc.code}: {exc.reason}") from exc
-                if stream and self.last_ttft_ms is not None:
-                    raise PlannerError(f"planner stream failed mid-response: HTTP {exc.code}") from exc
-                time.sleep(0.5 * (2 ** attempt))
+                time.sleep(min(8.0, 0.5 * (2 ** attempt)))
             except (
                 urllib.error.URLError,
                 TimeoutError,
                 ConnectionError,
                 http.client.HTTPException,
             ) as exc:
-                if attempt == 2 or (stream and self.last_ttft_ms is not None):
+                last_stream_exc = exc
+                if attempt == max_attempts - 1:
+                    if stream and fallback:
+                        break
                     raise PlannerError(f"planner request failed: {exc}") from exc
-                time.sleep(0.5 * (2 ** attempt))
+                time.sleep(min(8.0, 0.5 * (2 ** attempt)))
+        if stream and last_stream_exc is not None and fallback:
+            fallback_body = {
+                k: v for k, v in body.items() if k not in {"stream", "stream_options"}
+            }
+            self.last_ttft_ms = None
+            fallback_request = urllib.request.Request(
+                url,
+                data=json.dumps(fallback_body).encode("utf-8"),
+                headers={"Content-Type": "application/json", "Authorization": f"Bearer {key}"},
+            )
+            try:
+                with urllib.request.urlopen(fallback_request, timeout=self.timeout_s) as response:
+                    raw = response.read()
+            except (
+                urllib.error.HTTPError,
+                urllib.error.URLError,
+                TimeoutError,
+                ConnectionError,
+                http.client.HTTPException,
+            ) as exc:
+                raise PlannerError(f"planner request failed: {exc}") from exc
         if stream_data is not None:
+            self.last_ended_at_unix = round(time.time(), 6)
             return stream_data, round((time.perf_counter() - t0) * 1000, 2)
         if raw is None:  # pragma: no cover
             raise PlannerError("planner request failed without a response")
@@ -314,6 +357,7 @@ class Planner:
             data = json.loads(raw.decode("utf-8"))
         except json.JSONDecodeError as exc:
             raise PlannerError(f"planner response is not JSON: {exc}") from exc
+        self.last_ended_at_unix = round(time.time(), 6)
         return data, round((time.perf_counter() - t0) * 1000, 2)
 
 
@@ -384,6 +428,8 @@ class Planner:
                 ttft_ms=self.last_ttft_ms,
                 finish_reason=finish_reason,
                 truncated=False,
+                started_at_unix=self.last_started_at_unix,
+                ended_at_unix=self.last_ended_at_unix,
             )
         raise PlanParseError(
             f"planner parse failed: {last_error}; content={last_content[:200]!r}"

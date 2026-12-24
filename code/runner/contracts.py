@@ -309,6 +309,29 @@ def validate_episode(episode: Any, *, source: str | Path | None = None) -> dict[
 
     _check_planner(episode.get("planner"), where)
 
+    engine_metrics = episode.get("engine_metrics")
+    if engine_metrics is not None:
+        _need(isinstance(engine_metrics, dict), f"{where}.engine_metrics must be an object")
+        if "enabled" in engine_metrics:
+            _need(
+                isinstance(engine_metrics["enabled"], bool),
+                f"{where}.engine_metrics.enabled must be boolean",
+            )
+        if "interval_ms" in engine_metrics:
+            interval = engine_metrics["interval_ms"]
+            _need(
+                isinstance(interval, (int, float))
+                and not isinstance(interval, bool)
+                and interval > 0,
+                f"{where}.engine_metrics.interval_ms must be a positive number",
+            )
+        for key in ("url", "base_url"):
+            if key in engine_metrics and engine_metrics[key] is not None:
+                _need(
+                    _non_empty_str(engine_metrics[key]),
+                    f"{where}.engine_metrics.{key} must be a non-empty string",
+                )
+
     tool_options = episode.get("tool_options")
     if tool_options is not None:
         _need(isinstance(tool_options, dict), f"{where}.tool_options must be an object")

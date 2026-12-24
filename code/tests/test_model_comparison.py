@@ -109,6 +109,28 @@ class CompareModelsHelpersTest(unittest.TestCase):
         issue3, _ = cmp._compare_limits(base, step_mismatch)
         self.assertIsNotNone(issue3)
 
+    def test_build_qwen7b_episode_enables_engine_metrics_and_cloud_host(self) -> None:
+        spec = run_cmp.build_episode("l1-iris-001", "qwen7b", seed=1)
+        self.assertEqual(spec["episode_id"], "l1-iris-001-modelcmp-qwen7b-s1-oracle")
+        self.assertEqual(spec["agent"]["model"], "Qwen2.5-7B-Instruct")
+        self.assertEqual(spec["planner"]["model"], "Qwen2.5-7B-Instruct")
+        self.assertEqual(spec["agent"]["base_url"], "http://127.0.0.1:8000/v1")
+        self.assertEqual(spec["engine_metrics"], {"enabled": True, "interval_ms": 150})
+        self.assertEqual(spec["host"]["location"], "cloud_vm")
+
+    def test_multi_comparison_and_svg_render(self) -> None:
+        tmp = CODE_ROOT / "runs" / "_model_cmp_tests" / "multi"
+        shutil.rmtree(tmp, ignore_errors=True)
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        data = cmp.build_multi_comparison(tmp, variants=("v4pro", "qwen7b"), seeds=(0, 1))
+        self.assertEqual(data["schema_version"], "model_comparison.v2")
+        self.assertEqual(data["expected_cells_per_arm"], 16)
+        self.assertFalse(data["complete"])
+        md = cmp.render_multi_markdown(data)
+        self.assertIn("跨家族多模型多 Seed 对比报告（V2）", md)
+        svg = cmp.render_multi_svg(data)
+        self.assertIn("<svg", svg)
+
 
 if __name__ == "__main__":
     unittest.main()

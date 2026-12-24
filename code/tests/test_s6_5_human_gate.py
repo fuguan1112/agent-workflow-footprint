@@ -378,6 +378,36 @@ class CollectHumanGateLogTest(unittest.TestCase):
             self.assertEqual(summary["by_approver"]["H1"]["runs"], 1)
             self.assertEqual(summary["by_task"]["l1-penguins-001"]["reject"], 1)
 
+    def test_collects_edit_rework_from_trace_even_if_old_meta_zero(self) -> None:
+        with scratch(self._testMethodName) as tmp:
+            runs_root = tmp / "runs"
+            run_dir = runs_root / "l1-iris-001-s65-H1-01"
+            run_dir.mkdir(parents=True)
+            events = [
+                {"type": "human_gate_open", "step_id": 1, "gate_id": "pi_review", "gate_mode": "human", "gate_simulated": False, "ts": "2026-12-17T00:00:01+00:00"},
+                {"type": "human_gate_decision", "step_id": 1, "gate_id": "pi_review", "decision": "edit", "by": "H1", "note": "refine", "wait_ms": 500.0, "timed_out": False, "ts": "2026-12-17T00:00:02+00:00"},
+                {"type": "llm_call", "step_id": 2, "total_tokens": 250},
+                {"type": "tool_call", "step_id": 3, "tool": "python.local"},
+                {"type": "human_gate_open", "step_id": 4, "gate_id": "pi_review", "gate_mode": "human", "gate_simulated": False, "ts": "2026-12-17T00:00:03+00:00"},
+                {"type": "human_gate_decision", "step_id": 4, "gate_id": "pi_review", "decision": "approve", "by": "H1", "note": "ok", "wait_ms": 300.0, "timed_out": False, "ts": "2026-12-17T00:00:04+00:00"},
+                {"type": "episode_end", "ts": "2026-12-17T00:00:05+00:00"},
+            ]
+            (run_dir / "trace.jsonl").write_text("\n".join(json.dumps(e) for e in events) + "\n", encoding="utf-8")
+            write_json(run_dir / "run_meta.json", {
+                "gate_mode": "human", "gate_simulated": False, "task_id": "l1-iris-001", "status": "pass",
+                "rework_tokens": 0, "rework_llm_calls": 0, "rework_tool_calls": 0, "rejection_count": 0,
+            })
+            write_json(run_dir / "eval.json", {"status": "pass", "score": 1.0, "gate_mode": "human", "task_id": "l1-iris-001"})
+            out = tmp / "analysis" / "human_gate_log.json"
+            self.assertEqual(collect_human_gate_log.main(["--runs-root", str(runs_root), "--out", str(out)]), 0)
+            log = json.loads(out.read_text(encoding="utf-8"))
+            run = log["runs"][0]
+            self.assertEqual(run["rework_tokens"], 250)
+            self.assertEqual(run["rework_llm_calls"], 1)
+            self.assertEqual(run["rework_tool_calls"], 1)
+            self.assertEqual(run["gates"][0]["rework_after_edit"]["tokens"], 250)
+            self.assertEqual(run["gates"][0]["rework_after_decision"]["tokens"], 250)
+
 
 class PrepareS65Test(unittest.TestCase):
     def test_build_episode_uses_real_models_and_human_gate(self) -> None:

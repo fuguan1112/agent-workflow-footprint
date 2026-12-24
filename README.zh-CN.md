@@ -5,9 +5,9 @@
 **不只记录智能体答了什么，还记录它怎么计划、实际执行了什么，以及每个节点在时间和空间上花了多少资源。**
 
 [![Python](https://img.shields.io/badge/python-3.12-blue.svg)](https://www.python.org/)
-[![测试](https://img.shields.io/badge/tests-263%20passed-brightgreen.svg)](#快速开始)
+[![测试](https://img.shields.io/badge/tests-279%20passed-brightgreen.svg)](#快速开始)
 [![任务](https://img.shields.io/badge/tasks-38-9cf.svg)](#任务族)
-[![里程碑](https://img.shields.io/badge/milestone-B1%20accepted-informational.svg)](#结果)
+[![里程碑](https://img.shields.io/badge/milestone-M1%20completed-informational.svg)](#结果)
 
 [English](README.md) · [设计方案](设计方案.md) · [运行器说明](code/README.md) · [数据卡](DATA_CARD.md)
 
@@ -196,7 +196,7 @@ S6 按 8 题 × {oracle, pool20} × seed {0,1} 跑 32 条（agent `deepseek-flas
 
 ### S6.5 真人门校准与 S8 引擎侧回放（2026-12-20；S6.5 12 条于 2026-12-21 补齐验收；模拟用户校准 2026-12-22）
 
-- S6.5 已按计划补齐 12 条真实模型人工门 episode（penguins 与 iris `s65-{H1,H2}-01..03`；`deepseek-flash` + `deepseek-chat`、oracle 工具）：10 pass / 1 fail / 1 error。2 条非 pass 都是 2026-12-17 在 SHA/预算修复前跑出的 iris 旧 run：iris H1-01 因只读源文件旧 SHA 失败（已修复，按当前任务重评通过，但历史状态仍记 fail）；iris H2-01 在当时的 800k 预算耗尽（837,485 tokens；后提高到 1M，未重跑）。修复后完成的 10 条 run 全部 pass。12 条 run 共 23 次人工门决定：13 approve / 4 reject / 6 edit，无超时，平均等待 68.76 s（最大 303.37 s）；`human_gate_log.json` 完整（12 runs、23 gates、23 decisions、拒绝率 0.1739）。4 次 reject 分别触发返工 333,348 / 592,113 / 421,610 / 204,191 tokens（12 条 run 人均 129,271.83）；`edit` 决定已记录，但只有 reject 后返工计入 `rework_tokens`，是已知口径限制。
+- S6.5 已按计划补齐 12 条真实模型人工门 episode（penguins 与 iris `s65-{H1,H2}-01..03`；`deepseek-flash` + `deepseek-chat`、oracle 工具）：10 pass / 1 fail / 1 error。2 条非 pass 都是 2026-12-17 在 SHA/预算修复前跑出的 iris 旧 run：iris H1-01 因只读源文件旧 SHA 失败（已修复，按当前任务重评通过，但历史状态仍记 fail）；iris H2-01 在当时的 800k 预算耗尽（837,485 tokens；后提高到 1M，未重跑）。修复后完成的 10 条 run 全部 pass。12 条 run 共 23 次人工门决定：13 approve / 4 reject / 6 edit，无超时，平均等待 68.76 s（最大 303.37 s）；`human_gate_log.json` 完整（12 runs、23 gates、23 decisions、拒绝率 0.1739）。4 次 reject 分别触发返工 333,348 / 592,113 / 421,610 / 204,191 tokens（12 条 run 人均 129,271.83）；2026-12-22 已将 `edit` 决策后续消耗统一计入交互层 `rework_tokens`（12 条总计 2,891,944 / 人均 240,995.33），并将流式 `IncompleteRead` 升级为 5 次指数退避重试 + 非流式降级。
 - S8 在单张 RTX 4090 24GB 上用 vLLM 0.11.0 + Qwen2.5-7B-Instruct 回放 24 条 S6 轨迹（SWE 12 + 科研 12；20 pass / 2 fail / 2 error）与 12 组 S5 工具声明（`max_model_len=32768`，trace 阶段 `max_num_seqs=1`、pace 阶段 8，开 prefix caching，KV cache 123,776 tokens）。465 个逻辑 trace 请求全部有去向（ok 457；一条 iris run 因超过 32768 有 6 条 `skipped_context_overflow`；一条 wine run 因历史 tool_call arguments 非法 JSON 有 2 条 HTTP 400）；12 组共 48 个请求与 4 条真实节奏流共 92 个请求全部完成。trace 总体 prefix 命中率 0.93，warm TTFT p50 跨 run 中位数 153.848 ms，真实节奏 4/339 个采样观察到排队（waiting 最大 2）。iris 的 oracle/pool20/pool40 cold prompt 为 641/1731/3184 tokens，cold TTFT 为 109.748/208.370/370.513 ms。报告 13 项验收全过；局限：`max_tokens=1` 近似 prefill TTFT、Qwen 与 DeepSeek tokenizer 不可直接比较、模型 revision `a09a35458c702b33eeacc393d103063234e8bc28` 为外部 Hugging Face 查询补充（GPU 主机未记录）。
 - 模拟用户返工链路与真人校准（2026-12-22）：已修通 `llm_user` 拒绝后触发真实 Agent 返工并再次请求门的链路，并新增策略 `human_calibrated`（用 S6.5 的 23 个真人门等待样本作为 empirical 延迟、`reject_prob=0.25` 即 3/12 首轮真人拒绝、`max_revisions=1`、关闭 `approve_if` 避免重复计数；模型仍阅读产物并按 `forced_decision` 写 `note`）。已跑 9 条真实模型校准 run（penguins 4 条、iris 5 条含补充 seed 3；`deepseek-flash` 执行 + `deepseek-chat` 规划、oracle，全部 pass）：真实 Agent 的 `llm_user` 5 条 / 2 条拒绝 / 人均返工 156,008 tokens；真实 Agent 的 `scripted_user` 44 条 / 9 条拒绝 / 人均返工 64,490.61 tokens；human 12 条 / 4 条拒绝 / 人均 129,271.83 tokens。样本小，仅作描述性核对。
 - S9 已接入 S8 报告与 S6.5 人工门日志，判据为 6 条（含 `s8_engine_replay`）；基线比较只纳入真实模型驱动的 Agent run（排除 scripted smoke）。当前决策 `no_go_for_expansion_pending_checks`：`failed_criteria`、`known_limitations`、`scope_skipped` 均为空；`simulated_user_credibility`、`workflow_signal`、`calibration_signal`、`capability_load_separation`、`s8_engine_replay` 通过；`tool_utilization` 为 warning（pool20 干扰工具调用 9/426 = 2.11%），仍是 pending check 的原因。`simulated_user_credibility` 同题拒绝率差为 0.2/0.1333/0.0476/0.1667（阈值 ≤0.34），人均返工比值 1.2241/2.4437/1.5512/1.3963（阈值 ≤3.0，对应 iris llm_user / scripted_user、penguins scripted_user / llm_user）；iris `llm_user` 初始只有 2 条、其中 1 条零返工导致比值 3.6656，补充 1 条首门 approve 样本后为 3 条（拒绝率 0.3333、人均返工 162,920.67、比值 2.4437）。人工门 edit 仍未计入 `rework_tokens`；样本小，仅作描述性核对。
@@ -206,6 +206,16 @@ S6 按 8 题 × {oracle, pool20} × seed {0,1} 跑 32 条（agent `deepseek-flas
 - 按老师批准，在现有 8 道 L1 题上补 1 个第二能力梯队执行模型 `deepseek-v4-pro`（planner 固定 `deepseek-chat`），8 题 × seed 0 × oracle × `scripted_user` lenient，每模型每题 1 条，与 S6 的 `pilot-s0-oracle`（`deepseek-flash`）配对。命令：`python scripts/run_model_comparison.py --variant v4pro`、`python scripts/compare_models.py`；产物 `runs/analysis/model_comparison.{json,md}`。
 - 两臂均 8/8 pass；比较臂总 token 1,286,587（均值 160,823/题）vs 基线 1,177,886（147,236/题），逐题比值中位 0.987（0.824–1.727）；步数均值 22.88 vs 23.13、模型调用 14.88 vs 16.50、工具调用 21.88 vs 22.13、执行层返工均值均 1.00、缓存命中率均值 0.911 vs 0.908、平均 TTFT 906.21 vs 1,498.03 ms（真实 API 观测）。
 - 稳定/变化：8/8 题落在 ±20% 内的特征为工作流节点数、深度、最大宽度、计划覆盖率、缓存命中率；7/8 为步数、模型调用、工具调用、规划 token；单题 token（5/8）、最大 prompt（4/8）、执行层返工位置（penguins 4→0、swe-001 1→4）、TTFT/延迟/墙钟波动较大。即工作流拓扑与缓存行为跨模型较稳定，单题 token 重尾与实时延迟更受模型/服务状态影响。iris/wine/gapminder 历史基线 token 上限 800k vs 比较臂 1M，但观测均低于 800k、未触发（caveat）。n=8、单 seed、每题 1 条，仅描述性，不改 flash 主矩阵、不接入 S9 判据、不扩族。
+
+### M1：开源同模型端到端闭环与跨家族多 Seed 对比（2026-12-24）
+
+- **引擎侧车与上下文保护**：新增 `code/runner/vllm_metrics.py`（150 ms 轮询 `/metrics` 落盘 `engine_metrics.jsonl`，并按每次 LLM 请求的起止时间戳对齐 `decode_ms`、`tpot_ms`、`engine_kv_peak_perc`、`engine_waiting_max`）；并在 `OpenAIAgent` 与 `Planner` 中加入 HTTP 400 上下文溢出自动收缩 `max_tokens` 单次重试防护。
+- **3 模型臂 × 8 道 L1 题 × 2 seed（`s0`、`s1`，`oracle` 工具池，共 48 条 run）**（见 `code/runs/analysis/model_comparison_v2.{json,md}` 与 `fig5_cross_family_invariance.svg`）：
+  - `deepseek-flash`（DeepSeek Cloud API）：16/16（`12 pass / 3 error / 1 fail`），成功均值 120,055.42 tokens、21.50 步、缓存命中率 0.9010、平均 TTFT 1,170.49 ms、平均 Decode 1,021.14 ms。
+  - `deepseek-v4-pro`（DeepSeek Cloud API）：16/16 全过（`100%`），成功均值 170,934.81 tokens、23.31 步、缓存命中率 0.9170、平均 TTFT 918.78 ms、平均 Decode 5,346.01 ms。
+  - `Qwen2.5-7B-Instruct`（AutoDL **NVIDIA GeForce RTX 4090 D**，`host_id: autodl-rtx4090d`，明确区分于 S8 的 RTX 4090，vLLM 0.11.0）：16/16 完成（`10 error / 6 fail`，**通过率 0/16**），**`106/106`（100%）请求与 `engine_metrics.jsonl` 对齐**；全量运行均值 50,348.88 tokens、18.44 步、缓存命中率 0.5570、平均 TTFT 240.54 ms、平均 Decode 11,522.08 ms、平均 TPOT 17.00 ms/tok、KV 峰值 27.34%、`waiting_max=0`。
+- **0% 通过率归因猜测**：猜测 `Qwen2.5-7B-Instruct`（7B 参数量）的复杂思考、规划与长工具链执行能力过弱，导致 L1 通过率为 0%（4 道数据分析题 8/8 均只调用 `stage.mark` / `gate.request` 而跳过 `python.local` 与文件产出；SWE 题最高达 `0.9` 分，`l1-swe-003` 两 seed 触发了 32,768 上下文窗口与固定 `max_tokens=4096` 冲突，现已加动态收缩防护）。后续 M2 将在 `Qwen2.5-14B / 32B` 上补齐开源家族成功配对样本。
+- **跨模型不变量剥离（`v4-pro` vs `flash`，12 对成功配对）**：工作流拓扑与前缀缓存特征（`node_count`、`depth`、`max_width`、`plan_coverage`、`cache_hit_ratio`、`steps`、`tool_calls`、`llm_calls`、`plan_tokens`）稳定在 ±25% 内（91.7%–100%，`stable_invariant`），而 `tokens`、`max_prompt_tokens`、`rework_execution_count`、`mean_ttft_ms`、`mean_decode_ms`（4.29×）与 `mean_tpot_ms`（3.82×）为 `model_sensitive`。
 
 ## 复现与测量规则
 
@@ -235,13 +245,9 @@ S6 按 8 题 × {oracle, pool20} × seed {0,1} 跑 32 条（agent `deepseek-flas
 
 ## 下一步
 
-- **复杂任务试点（主题主线）**：把“从零完成一篇论文”拆成可采集的阶段（文献检索 →
-  仓库/环境 → 实验 → 写作 → 修订 → 提交），先做 1 条端到端 episode，再拆成分阶段
-  任务族；需要长预算、检查点、人工审批与 GPU/云资源记账。
-- **B2 底座扩容（S9 通过后）**：数据核对与客服工单扩到 30–50 条（代码修复已有 31 条），加入
-  检查器规则、失败注入与并行运行；补第二、第三模型与多 seed。
-- **测量补齐**：FLOPs/GPU 算力、磁盘 IO、网络字节级负载、跨天时间线；把副本评测
-  升级为更强隔离。
+- **M1（已完成）**：`vllm_metrics.py` 引擎侧车、AutoDL RTX 4090D 开源模型端到端闭环（`Qwen2.5-7B-Instruct`）与 3 模型 × 2 seed 跨家族对比（`model_comparison_v2.{json,md}`）。
+- **M2（当前启动阶段）**：L1 科研题 Blind vs Guided 去提示泄露审计、2–3 道分钟至小时级 L2 异构长程任务（含 `ml.train` GPU 训练节点与多文件仓库排障，采用 `llm_user` `human_calibrated` 门控），并在 AutoDL 上补跑 `Qwen2.5-14B / 32B` 获取开源家族成功配对。
+- **M3 & M4**：完整 Decode 并发流 HITL KV-Cache 卸载/预取对比实验（LRU vs Pin vs Gate-Aware）与数据集 v1.0 发布封装（HuggingFace Parquet + OpenTelemetry `gen_ai` 导出）。
 - 代码与文档采用 MIT 许可证（见 LICENSE），数据集范围与限制见 DATA_CARD.md；引用信息待补。
 
 ## 联系方式

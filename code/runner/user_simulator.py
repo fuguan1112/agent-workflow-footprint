@@ -691,6 +691,9 @@ def _parse_llm_decision(content: str) -> dict[str, Any] | None:
     return {"decision": decision, "note": str(data.get("note") or "")[:500]}
 
 
+REWORK_GATE_DECISIONS = frozenset({"reject", "edit"})
+
+
 def summarize_gate_events(
     events: list[dict[str, Any]],
     gate_mode: str | None = None,
@@ -723,18 +726,19 @@ def summarize_gate_events(
             "gate_reject_reason": event.get("gate_reject_reason"),
             "revision_count_after_reject": event.get("revision_count_after_reject"),
         })
-    first_reject_idx = next(
+    first_rework_idx = next(
         (
             index for index, event in enumerate(events)
-            if event.get("type") == "human_gate_decision" and event.get("decision") == "reject"
+            if event.get("type") == "human_gate_decision"
+            and event.get("decision") in REWORK_GATE_DECISIONS
         ),
         None,
     )
     rework_tokens = 0
     rework_llm_calls = 0
     rework_tool_calls = 0
-    if first_reject_idx is not None:
-        for event in events[first_reject_idx + 1:]:
+    if first_rework_idx is not None:
+        for event in events[first_rework_idx + 1:]:
             kind = event.get("type")
             if kind == "llm_call":
                 total = event.get("total_tokens")

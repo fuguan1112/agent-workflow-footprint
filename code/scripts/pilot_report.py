@@ -57,6 +57,7 @@ STAGE_LABELS = {
 REWORK_LABELS = {
     "repeated_validation": "重复校验",
     "gate_rejection": "门拒绝",
+    "gate_edit": "门修改",
     "repeated_execution": "重复执行",
     "tool_error": "工具错误",
     "repeated_read": "重复读取",

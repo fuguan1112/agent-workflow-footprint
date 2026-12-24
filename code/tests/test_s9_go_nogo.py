@@ -344,6 +344,30 @@ class S9RunTest(unittest.TestCase):
         self.assertEqual(result["samples_by_mode"]["scripted_user"]["real_agent_runs"], 1)
         self.assertEqual(result["samples_by_mode"]["human"]["real_agent_runs"], 1)
 
+    def test_simulated_user_recomputes_edit_rework_from_trace(self) -> None:
+        human_id = "l1-iris-001-s65-H1-01"
+        write_json(self.tmp / human_id / "run_meta.json", {
+            "task_id": "l1-iris-001", "gate_mode": "human", "gate_decision": "approve",
+            "rejection_count": 0, "rework_tokens": 0, "agent": {"kind": "openai"}, "llm_calls": 5,
+        })
+        write_json(self.tmp / human_id / "eval.json", {"status": "pass"})
+        events = [
+            {"type": "human_gate_open", "gate_id": "pi_review", "gate_mode": "human"},
+            {"type": "human_gate_decision", "gate_id": "pi_review", "decision": "edit"},
+            {"type": "llm_call", "total_tokens": 300},
+            {"type": "tool_call", "tool": "python.local"},
+            {"type": "human_gate_open", "gate_id": "pi_review", "gate_mode": "human"},
+            {"type": "human_gate_decision", "gate_id": "pi_review", "decision": "approve"},
+        ]
+        (self.tmp / human_id / "trace.jsonl").write_text(
+            "\n".join(json.dumps(e) for e in events) + "\n", encoding="utf-8",
+        )
+        samples = s9._sample_simulated_user_runs(self.tmp)
+        self.assertEqual(len(samples), 1)
+        self.assertEqual(samples[0]["rework_tokens"], 300)
+        self.assertEqual(samples[0]["rework_llm_calls"], 1)
+        self.assertEqual(samples[0]["rework_tool_calls"], 1)
+
     def test_main_writes_deterministic_outputs(self) -> None:
         write_json(self.tmp / "pilot_report.json", {"rows": [row("r1", "pass")]})
         write_json(self.tmp / "cal.json", {"summary": {"rows": [

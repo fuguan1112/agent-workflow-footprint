@@ -25,6 +25,7 @@ from runner.human_gate import (
     gate_key,
     read_trace_events,
 )
+from runner.user_simulator import summarize_gate_events
 
 SCHEMA_VERSION = "human_gate_log.v1"
 RUN_ID_RE = re.compile(
@@ -152,7 +153,8 @@ def _run_gate_entries(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
 def _attach_rework(events: list[dict[str, Any]], entries: list[dict[str, Any]]) -> None:
     for entry in entries:
         index = entry.pop("_decision_index", None)
-        if entry.get("decision") != "reject" or not isinstance(index, int):
+        decision = entry.get("decision")
+        if decision not in {"reject", "edit"} or not isinstance(index, int):
             continue
         next_open = None
         for j in range(index + 1, len(events)):
@@ -171,13 +173,18 @@ def _attach_rework(events: list[dict[str, Any]], entries: list[dict[str, Any]]) 
             end_reason = "episode_end"
         else:
             end_reason = "trace_end"
-        entry["rework_after_reject"] = {
+        window_info = {
             "llm_calls": len(llm_events),
             "tool_calls": tool_calls,
             "tokens": int(tokens),
             "end_reason": end_reason,
             "window_complete": next_open is not None or episode_end,
         }
+        entry["rework_after_decision"] = window_info
+        if decision == "reject":
+            entry["rework_after_reject"] = window_info
+        elif decision == "edit":
+            entry["rework_after_edit"] = window_info
 
 
 def collect_run(run_dir: Path) -> dict[str, Any] | None:
@@ -241,6 +248,19 @@ def collect_run(run_dir: Path) -> dict[str, Any] | None:
         issues.append(f"open_without_decision:{open_without_decision}")
     if timed_out:
         issues.append(f"timed_out_gates:{len(timed_out)}")
+    gate_summary = summarize_gate_events(events) if trace_present and events else {}
+    rework_tokens = _first(
+        gate_summary.get("rework_tokens"),
+        _first(meta.get("rework_tokens"), eval_data.get("rework_tokens")),
+    )
+    rework_llm_calls = _first(
+        gate_summary.get("rework_llm_calls"),
+        _first(meta.get("rework_llm_calls"), eval_data.get("rework_llm_calls")),
+    )
+    rework_tool_calls = _first(
+        gate_summary.get("rework_tool_calls"),
+        _first(meta.get("rework_tool_calls"), eval_data.get("rework_tool_calls")),
+    )
     return {
         "run_id": run_dir.name,
         "task_id": task_id,
@@ -262,9 +282,9 @@ def collect_run(run_dir: Path) -> dict[str, Any] | None:
         "gate_decisions": len(decisions),
         "rejection_count": rejection_count,
         "gate_wait_ms_total": int(gate_wait) if gate_wait is not None else None,
-        "rework_tokens": _first(meta.get("rework_tokens"), eval_data.get("rework_tokens")),
-        "rework_llm_calls": _first(meta.get("rework_llm_calls"), eval_data.get("rework_llm_calls")),
-        "rework_tool_calls": _first(meta.get("rework_tool_calls"), eval_data.get("rework_tool_calls")),
+        "rework_tokens": rework_tokens,
+        "rework_llm_calls": rework_llm_calls,
+        "rework_tool_calls": rework_tool_calls,
         "timed_out_gates": len(timed_out),
         "open_without_decision": open_without_decision,
         "run_meta_present": (run_dir / "run_meta.json").is_file(),

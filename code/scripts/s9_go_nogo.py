@@ -22,6 +22,8 @@ CODE_ROOT = Path(__file__).resolve().parents[1]
 if str(CODE_ROOT) not in sys.path:
     sys.path.insert(0, str(CODE_ROOT))
 
+from runner.human_gate import read_trace_events  # noqa: E402
+from runner.user_simulator import summarize_gate_events  # noqa: E402
 from runner.workflow import REWORK_LAYER, REWORK_LAYERS  # noqa: E402
 
 RUNS_ROOT = CODE_ROOT / "runs"
@@ -644,6 +646,12 @@ def _sample_simulated_user_runs(runs_root: Path) -> list[dict[str, Any]]:
         gate_simulated = _first_value(run_meta.get("gate_simulated"), evaluation.get("gate_simulated"))
         if gate_simulated is None:
             gate_simulated = mode != "human"
+        trace_path = path / "trace.jsonl"
+        trace_rework: dict[str, Any] = {}
+        if trace_path.is_file():
+            events = read_trace_events(trace_path)
+            if any(event.get("type") == "human_gate_decision" for event in events):
+                trace_rework = summarize_gate_events(events)
         samples.append({
             "sample": sample_label,
             "run_id": path.name,
@@ -665,13 +673,16 @@ def _sample_simulated_user_runs(runs_root: Path) -> list[dict[str, Any]]:
             ),
             "gate_wait_ms": _first_value(run_meta.get("gate_wait_ms"), evaluation.get("gate_wait_ms")),
             "rework_tokens": _first_value(
-                run_meta.get("rework_tokens"), evaluation.get("rework_tokens")
+                trace_rework.get("rework_tokens"),
+                _first_value(run_meta.get("rework_tokens"), evaluation.get("rework_tokens")),
             ),
             "rework_llm_calls": _first_value(
-                run_meta.get("rework_llm_calls"), evaluation.get("rework_llm_calls")
+                trace_rework.get("rework_llm_calls"),
+                _first_value(run_meta.get("rework_llm_calls"), evaluation.get("rework_llm_calls")),
             ),
             "rework_tool_calls": _first_value(
-                run_meta.get("rework_tool_calls"), evaluation.get("rework_tool_calls")
+                trace_rework.get("rework_tool_calls"),
+                _first_value(run_meta.get("rework_tool_calls"), evaluation.get("rework_tool_calls")),
             ),
             "agent_kind": (
                 run_meta.get("agent", {}).get("kind")

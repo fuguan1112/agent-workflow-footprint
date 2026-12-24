@@ -17,6 +17,44 @@ from .episode import Action, Observation
 
 
 _TOOL_NAME_SAFE = re.compile(r"[^A-Za-z0-9_-]")
+_CONTEXT_OVERFLOW_RE = re.compile(
+    r"maximum context length is (\d+) tokens.*?(?:request has|resulted in) (\d+) (?:input )?tokens",
+    re.IGNORECASE | re.DOTALL,
+)
+
+
+def shrink_max_tokens_from_http_error(
+    exc: urllib.error.HTTPError,
+    current_max_tokens: int | None,
+    *,
+    safety_margin: int = 64,
+    min_tokens: int = 64,
+) -> tuple[int | None, str]:
+    """Compute a smaller max_tokens from a context-overflow HTTP 400 error."""
+    cached = getattr(exc, "_cached_error_body", None)
+    if isinstance(cached, str):
+        err_text = cached
+    else:
+        try:
+            raw = exc.read()
+            err_text = raw.decode("utf-8", errors="replace") if isinstance(raw, (bytes, bytearray)) else str(raw or "")
+        except Exception:
+            err_text = str(exc)
+        try:
+            setattr(exc, "_cached_error_body", err_text)
+        except Exception:
+            pass
+    match = _CONTEXT_OVERFLOW_RE.search(err_text)
+    if not match:
+        return None, err_text
+    max_ctx = int(match.group(1))
+    input_tokens = int(match.group(2))
+    available = max_ctx - input_tokens - safety_margin
+    if available < min_tokens:
+        return None, err_text
+    if current_max_tokens is not None and available >= current_max_tokens:
+        return None, err_text
+    return available, err_text
 
 
 def safe_tool_name(name: str) -> str:
@@ -129,12 +167,14 @@ def read_sse_completion(
     fingerprint: str | None = None
     finish_reason: str | None = None
     ttft_ms: float | None = None
+    seen_done = False
     for raw_line in response:
         line = raw_line.decode("utf-8", errors="replace").strip()
         if not line or line.startswith(":") or not line.startswith("data:"):
             continue
         chunk_text = line[5:].strip()
         if chunk_text == "[DONE]":
+            seen_done = True
             break
         try:
             chunk = json.loads(chunk_text)
@@ -172,6 +212,8 @@ def read_sse_completion(
                     slot["function"]["name"] += str(fn["name"])
                 if fn.get("arguments"):
                     slot["function"]["arguments"] += str(fn["arguments"])
+    if not seen_done and finish_reason is None and not content and not calls:
+        raise http.client.IncompleteRead(b"")
     latency_ms = round((time.perf_counter() - t0) * 1000, 2)
     message: dict[str, Any] = {
         "role": "assistant",
@@ -228,6 +270,8 @@ class OpenAIAgent:
         self.pending_calls: list[dict[str, Any]] = []
         self.last_usage: dict[str, Any] = {}
         self.last_ttft_ms: float | None = None
+        self.last_started_at_unix: float | None = None
+        self.last_ended_at_unix: float | None = None
         self._request_meta: dict[str, Any] = {}
 
     def _capture_request(self, body: dict[str, Any]) -> dict[str, Any]:
@@ -318,6 +362,8 @@ class OpenAIAgent:
             "request_id": data.get("id"),
             "response_model": data.get("model"),
             "system_fingerprint": data.get("system_fingerprint"),
+            "started_at_unix": self.last_started_at_unix,
+            "ended_at_unix": self.last_ended_at_unix,
         }
 
     def _post(self, body: dict[str, Any]) -> tuple[dict[str, Any], float]:
@@ -325,12 +371,29 @@ class OpenAIAgent:
         if not key:
             raise RuntimeError(f"missing API key: {self.api_key_env}")
         self.last_ttft_ms = None
+        self.last_started_at_unix = round(time.time(), 6)
+        self.last_ended_at_unix = None
         if body.get("stream"):
-            return self._post_stream(body, key)
-        payload = json.dumps(body).encode("utf-8")
+            result = self._post_stream(body, key)
+        else:
+            result = self._post_non_stream(body, key)
+        self.last_ended_at_unix = round(time.time(), 6)
+        return result
+
+    def _post_non_stream(
+        self,
+        body: dict[str, Any],
+        key: str,
+        *,
+        t0: float | None = None,
+    ) -> tuple[dict[str, Any], float]:
+        active_body = dict(body)
+        payload = json.dumps(active_body).encode("utf-8")
         url = f"{self.base_url}/chat/completions"
         raw: bytes | None = None
-        t0 = time.perf_counter()
+        shrunk = False
+        if t0 is None:
+            t0 = time.perf_counter()
         for attempt in range(3):
             request = urllib.request.Request(
                 url,
@@ -343,6 +406,15 @@ class OpenAIAgent:
                 break
             except urllib.error.HTTPError as exc:
                 # HTTPError must be caught before URLError (it is a subclass).
+                if exc.code == 400 and not shrunk:
+                    new_max, _ = shrink_max_tokens_from_http_error(exc, active_body.get("max_tokens"))
+                    if new_max is not None:
+                        shrunk = True
+                        active_body["max_tokens"] = new_max
+                        if isinstance(self._request_meta, dict):
+                            self._request_meta["max_tokens"] = new_max
+                        payload = json.dumps(active_body).encode("utf-8")
+                        continue
                 if exc.code not in self.RETRYABLE_STATUS or attempt == 2:
                     raise
                 time.sleep(0.5 * (2 ** attempt))
@@ -363,13 +435,20 @@ class OpenAIAgent:
     def _post_stream(self, body: dict[str, Any], key: str) -> tuple[dict[str, Any], float]:
         """Stream one completion so TTFT is measured, then rebuild the message.
 
-        Retries only before the first token delta. A broken stream after that
-        is a real failure, not a transport hiccup to repeat silently.
+        Retries interrupted streams (e.g. IncompleteRead) up to
+        ``stream_max_attempts`` times with capped exponential backoff, and
+        optionally falls back to a non-streaming request if stream retries
+        exhaust on a transport/stream error.
         """
-        payload = json.dumps(body).encode("utf-8")
+        active_body = dict(body)
+        payload = json.dumps(active_body).encode("utf-8")
         url = f"{self.base_url}/chat/completions"
+        max_attempts = max(1, int(self.cfg.get("stream_max_attempts", 5)))
+        fallback = bool(self.cfg.get("stream_fallback_to_non_stream", True))
         t0 = time.perf_counter()
-        for attempt in range(3):
+        last_stream_exc: Exception | None = None
+        shrunk = False
+        for attempt in range(max_attempts):
             self.last_ttft_ms = None
             request = urllib.request.Request(
                 url,
@@ -384,18 +463,36 @@ class OpenAIAgent:
                 with urllib.request.urlopen(request, timeout=180) as response:
                     return self._read_stream(response, t0)
             except urllib.error.HTTPError as exc:
-                if exc.code not in self.RETRYABLE_STATUS or attempt == 2:
+                if exc.code == 400 and not shrunk:
+                    new_max, _ = shrink_max_tokens_from_http_error(exc, active_body.get("max_tokens"))
+                    if new_max is not None:
+                        shrunk = True
+                        active_body["max_tokens"] = new_max
+                        if isinstance(self._request_meta, dict):
+                            self._request_meta["max_tokens"] = new_max
+                        payload = json.dumps(active_body).encode("utf-8")
+                        continue
+                if exc.code not in self.RETRYABLE_STATUS or attempt == max_attempts - 1:
                     raise
-                time.sleep(0.5 * (2 ** attempt))
+                time.sleep(min(8.0, 0.5 * (2 ** attempt)))
             except (
                 urllib.error.URLError,
                 TimeoutError,
                 ConnectionError,
                 http.client.HTTPException,
-            ):
-                if attempt == 2 or self.last_ttft_ms is not None:
-                    raise
-                time.sleep(0.5 * (2 ** attempt))
+            ) as exc:
+                last_stream_exc = exc
+                if attempt == max_attempts - 1:
+                    break
+                time.sleep(min(8.0, 0.5 * (2 ** attempt)))
+        if last_stream_exc is not None:
+            if fallback:
+                fallback_body = {
+                    k: v for k, v in active_body.items() if k not in {"stream", "stream_options"}
+                }
+                self.last_ttft_ms = None
+                return self._post_non_stream(fallback_body, key, t0=t0)
+            raise last_stream_exc
         raise RuntimeError("stream failed without a response")  # pragma: no cover
 
     def _read_stream(self, response: Any, t0: float) -> tuple[dict[str, Any], float]:
@@ -474,6 +571,8 @@ class OpenAIAgent:
             system_fingerprint=meta.get("system_fingerprint") if first else None,
             finish_reason=finish_reason if first else None,
             truncated=False,
+            started_at_unix=meta.get("started_at_unix") if first else None,
+            ended_at_unix=meta.get("ended_at_unix") if first else None,
             **(request_meta or {} if first else {}),
         )
 

@@ -5,11 +5,11 @@
 **Record not only what an LLM agent answered, but how it planned, what it executed, and what each node cost in time and space.**
 
 [![Python](https://img.shields.io/badge/python-3.12-blue.svg)](https://www.python.org/)
-[![Tests](https://img.shields.io/badge/tests-263%20passed-brightgreen.svg)](#quick-start)
+[![Tests](https://img.shields.io/badge/tests-279%20passed-brightgreen.svg)](#quick-start)
 [![Tasks](https://img.shields.io/badge/tasks-38-9cf.svg)](#task-families)
-[![Milestone](https://img.shields.io/badge/milestone-B1%20accepted-informational.svg)](#results)
+[![Milestone](https://img.shields.io/badge/milestone-M1%20completed-informational.svg)](#results)
 
-[Design (中文)](设计方案.md) · [Runner docs (中文)](code/README.md) · [Data card](DATA_CARD.md) · [Week-1 survey (中文)](notes/调研报告_第1周.md)
+[中文](README.zh-CN.md) · [Design (中文)](设计方案.md) · [Runner docs (中文)](code/README.md) · [Data card](DATA_CARD.md) · [Week-1 survey (中文)](notes/调研报告_第1周.md)
 
 </div>
 
@@ -331,8 +331,10 @@ excluded from success rates.
   timeout, mean wait 68.76 s (max 303.37 s); `human_gate_log.json` is complete
   (12 runs, 23 gates, 23 decisions, reject rate 0.1739). Four rejects led to
   rework of 333,348 / 592,113 / 421,610 / 204,191 tokens (mean 129,271.83 per
-  run over all 12 runs); edits are logged but only post-reject rework is
-  counted, a known limitation.
+  run over all 12 runs); on 2026-12-22, post-`edit` rework was unified into
+  interaction-layer `rework_tokens` (12-run total 2,891,944 / mean 240,995.33),
+  and streaming `IncompleteRead` handling was hardened to 5-attempt exponential
+  backoff with non-streaming fallback.
 - S8 replayed 24 S6 trajectories (12 SWE + 12 science; 20 pass / 2 fail /
   2 error) and 12 S5 tool-schema groups on one RTX 4090 24GB with vLLM 0.11.0
   and Qwen2.5-7B-Instruct (`max_model_len=32768`, `max_num_seqs` 1 for traces
@@ -382,6 +384,16 @@ excluded from success rates.
 - Both arms passed 8/8. The comparison arm used 1,286,587 tokens total (mean 160,823/task) vs baseline 1,177,886 (147,236/task), per-task ratio median 0.987 (range 0.824–1.727); mean steps 22.88 vs 23.13, model calls 14.88 vs 16.50, tool calls 21.88 vs 22.13, mean execution-layer rework 1.00 vs 1.00, mean cache hit ratio 0.911 vs 0.908, mean TTFT 906.21 vs 1,498.03 ms (real API observations).
 - Stable vs variable: 8/8 tasks within ±20% for workflow node count, depth, max width, plan coverage and cache hit ratio; 7/8 for steps, model calls, tool calls and plan tokens; per-task total tokens (5/8), max prompt (4/8), execution-rework location (penguins 4→0, swe-001 1→4) and TTFT/latency/wall time vary more. Workflow topology and cache behavior are comparatively stable across models, while per-task token heavy tails and real-time latency depend more on model/service state. Historical baseline runs for iris/wine/gapminder used an 800k token cap vs 1M now, but observed tokens stayed below 800k (non-binding caveat). n=8, single seed, one run per task: descriptive only; does not change the flash main matrix, is not a S9 criterion, and does not expand the task family.
 
+### M1: Open-Weight End-to-End Closed Loop & Cross-Family Multi-Seed Comparison (2026-12-24)
+
+- **Engine sidecar & context protection**: Added `code/runner/vllm_metrics.py` (150 ms `/metrics` sidecar writing `engine_metrics.jsonl` and aligning per-request `decode_ms`, `tpot_ms`, `engine_kv_peak_perc`, `engine_waiting_max` via exact request timestamps), and added automatic single-retry `max_tokens` shrinking on HTTP 400 context-overflow errors in `OpenAIAgent` and `Planner`.
+- **3-arm × 8 L1 tasks × 2 seeds (`s0`, `s1`, `oracle` profile, 48 runs)** (`code/runs/analysis/model_comparison_v2.{json,md}`, `fig5_cross_family_invariance.svg`):
+  - `deepseek-flash` (DeepSeek Cloud API): 16/16 present (`12 pass / 3 error / 1 fail`), passing mean 120,055.42 tokens, 21.50 steps, cache hit ratio 0.9010, mean TTFT 1,170.49 ms, mean decode 1,021.14 ms.
+  - `deepseek-v4-pro` (DeepSeek Cloud API): 16/16 pass (`100%`), mean 170,934.81 tokens, 23.31 steps, cache hit ratio 0.9170, mean TTFT 918.78 ms, mean decode 5,346.01 ms.
+  - `Qwen2.5-7B-Instruct` (AutoDL **NVIDIA GeForce RTX 4090 D**, `host_id: autodl-rtx4090d`, explicitly distinguished from S8's RTX 4090, vLLM 0.11.0): 16/16 present (`10 error / 6 fail`, **0/16 pass**), **`106/106` (100%) requests aligned to `engine_metrics.jsonl`**, all-run mean 50,348.88 tokens, 18.44 steps, cache hit ratio 0.5570, mean TTFT 240.54 ms, mean decode 11,522.08 ms, mean TPOT 17.00 ms/tok, KV cache peak 27.34%, `waiting_max=0`.
+- **Hypothesis on 7B 0% pass rate**: We hypothesize that `Qwen2.5-7B-Instruct`'s reasoning, planning, and long tool-chain execution capability is too weak for L1 tasks, causing the 0% pass rate (all 8 data-analysis runs only called `stage.mark` / `gate.request` without invoking `python.local` or producing output files; SWE runs reached up to 0.9 on `l1-swe-001` s0, while `l1-swe-003` hit vLLM's 32,768 context limit with fixed `max_tokens=4096`, now guarded by dynamic shrinking). Larger open-weight models (`Qwen2.5-14B / 32B`) will be run in M2 to obtain open-weight passing pairs.
+- **Cross-model invariance (`v4-pro` vs `flash`, 12 passing pairs)**: Workflow topology and prefix-cache features (`node_count`, `depth`, `max_width`, `plan_coverage`, `cache_hit_ratio`, `steps`, `tool_calls`, `llm_calls`, `plan_tokens`) remain `stable_invariant` (91.7%–100% within ±25%), whereas `tokens`, `max_prompt_tokens`, `rework_execution_count`, `mean_ttft_ms`, `mean_decode_ms` (4.29×), and `mean_tpot_ms` (3.82×) are `model_sensitive`.
+
 ## Reproducibility rules
 
 - `null` means "not measured" (for example GPU memory without NVML, or a cloud
@@ -416,18 +428,9 @@ excluded from success rates.
 
 ## Roadmap
 
-- **Complex-task pilot (mainline)** — decompose "complete a paper from scratch"
-  into measurable stages (literature search → repository/environment →
-  experiments → writing → revision → submission), run one end-to-end episode
-  first, then split it into staged task families. This needs long budgets,
-  checkpoints, human approval and GPU/cloud resource accounting.
-- **B2 base expansion (after S9 passes)** — grow data-reconciliation and customer-tickets to 30–50
-  tasks (code repair already has 31), add checker rules, failure injection and
-  parallel runs; add second and third models and multiple seeds.
-- **Measurement gaps** — FLOPs/GPU compute, disk I/O, network bytes, multi-day
-  timelines; upgrade the copy-based evaluation to stronger isolation.
-- **Public release** — finalize the top-level license, add dataset cards and a
-  citation block.
+- **M1 (completed)** — vLLM `/metrics` sidecar (`engine_metrics.jsonl`), AutoDL RTX 4090D open-weight end-to-end closed loop (`Qwen2.5-7B-Instruct`), and 3-arm × 2-seed cross-family comparison (`model_comparison_v2.{json,md}`).
+- **M2 (active next stage)** — Blind vs Guided prompt-leakage audit on L1 research tasks, 2–3 minute-to-hour-level L2 heterogeneous tasks (including `ml.train` GPU workloads and multi-file SWE debugging with `llm_user` `human_calibrated` gates), and `Qwen2.5-14B / 32B` on AutoDL to obtain open-weight passing pairs.
+- **M3 & M4** — Full-decode concurrent HITL KV-cache offloading/prefetching experiments (LRU vs Pin vs Gate-Aware) and Dataset Release v1.0 (HuggingFace Parquet + OpenTelemetry `gen_ai` export).
 
 ## License
 

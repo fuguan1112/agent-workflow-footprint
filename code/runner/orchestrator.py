@@ -25,6 +25,7 @@ from .service_registry import ServiceRegistry, preflight_services
 from .tools import ToolRuntime, build_registry, extract_initial_archive, snapshot_dir
 from .tool_pool import MOCK_MANIFESTS, PROFILES, resolve_profile
 from .user_simulator import summarize_gate_events
+from .vllm_metrics import EngineMetricsSidecar, derive_metrics_url
 from .workflow import write_workflow
 
 # Fallback only: task.budget and episode.limits should set an explicit budget.
@@ -408,6 +409,8 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
             "temperature": getattr(action, "temperature", None),
             "finish_reason": getattr(action, "finish_reason", None),
             "truncated": bool(getattr(action, "truncated", False)),
+            "started_at_unix": getattr(action, "started_at_unix", None),
+            "ended_at_unix": getattr(action, "ended_at_unix", None),
             "flops_est": None,
             "flops_method": None,
             "exec_mode": "provider_api",
@@ -464,6 +467,22 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
             "status": "warning" if preflight.get("port_release_failed") else "ok",
         })
     obs = Observation(kind="task", content=task["prompt"])
+
+    engine_sidecar: EngineMetricsSidecar | None = None
+    engine_summary: dict[str, Any] | None = None
+    engine_cfg = episode.get("engine_metrics")
+    if isinstance(engine_cfg, dict) and engine_cfg.get("enabled"):
+        metrics_url = derive_metrics_url(engine_cfg, agent_cfg.get("base_url"))
+        interval_ms = float(engine_cfg.get("interval_ms", 150.0) or 150.0)
+        api_key_name = str(engine_cfg.get("api_key_env") or agent_cfg.get("api_key_env") or "")
+        engine_api_key = os.environ.get(api_key_name) if api_key_name else None
+        engine_sidecar = EngineMetricsSidecar(
+            run_dir / "engine_metrics.jsonl",
+            metrics_url=metrics_url,
+            interval_ms=interval_ms,
+            api_key=engine_api_key,
+        )
+        engine_sidecar.start()
 
     try:
         _copy_initial(initial_source, workspace)
@@ -543,6 +562,8 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
                     temperature=planner_result.temperature,
                     finish_reason=planner_result.finish_reason,
                     truncated=planner_result.truncated,
+                    started_at_unix=planner_result.started_at_unix,
+                    ended_at_unix=planner_result.ended_at_unix,
                 ),
                 0,
                 None,
@@ -853,6 +874,9 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
             "error_class": error["error_class"], "message": error["error_message"],
             "status": "error",
         })
+    finally:
+        if engine_sidecar is not None:
+            engine_summary = engine_sidecar.stop()
 
     if status == "running":
         if step >= max_steps:
@@ -1074,6 +1098,7 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
         ),
         "planner": planner_cfg if planner_enabled else None,
         "plan_source": plan_source,
+        "engine_metrics": engine_summary,
         "resource_measurement": {
             "cpu": "process-tree cpu_time delta / wall time, percent of one core",
             "rss": "process-tree RSS peak",

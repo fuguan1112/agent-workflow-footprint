@@ -17,7 +17,7 @@ from runner.orchestrator import run_episode
 from runner.planner import Planner
 from runner.workflow import (
     LOAD_COLUMNS, REQUEST_FIELDS, STAGE_FIELDS, TOOL_FIELDS,
-    build_workflow, load_csv_rows, write_workflow,
+    build_workflow, classify_rework, load_csv_rows, write_workflow,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -443,6 +443,20 @@ class PlannerDefaultTests(unittest.TestCase):
             )
         self.assertEqual(planner.model, "planner-x")
         self.assertEqual(planner.max_tokens, 8192)
+
+
+class ReworkLayerTests(unittest.TestCase):
+    def test_classify_rework_counts_gate_edit_in_interaction_layer(self) -> None:
+        events = [
+            {"type": "human_gate_decision", "gate_id": "pi_review", "decision": "edit", "note": "fix fig"},
+            {"type": "human_gate_decision", "gate_id": "pi_review", "decision": "approve"},
+        ]
+        rework = classify_rework(events)
+        self.assertEqual(rework["count"], 1)
+        self.assertEqual(rework["reasons"], {"gate_edit": 1})
+        self.assertEqual(rework["by_layer"]["interaction"]["count"], 1)
+        self.assertEqual(rework["by_layer"]["interaction"]["classes"], 1)
+        self.assertEqual(rework["by_layer"]["execution"]["count"], 0)
 
 
 if __name__ == "__main__":

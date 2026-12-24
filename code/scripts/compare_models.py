@@ -135,6 +135,11 @@ def _request_metrics(requests: list[dict[str, Any]]) -> dict[str, Any]:
     cached = [float(_num(r.get("cached_tokens")) or 0) for r in requests]
     ttft = [v for v in (_num(r.get("ttft_ms")) for r in requests) if v is not None]
     latency = [v for v in (_num(r.get("latency_ms")) for r in requests) if v is not None]
+    decode = [v for v in (_num(r.get("decode_ms")) for r in requests) if v is not None]
+    tpot = [v for v in (_num(r.get("tpot_ms")) for r in requests) if v is not None]
+    kv_peaks = [v for v in (_num(r.get("engine_kv_peak_perc")) for r in requests) if v is not None]
+    waits = [v for v in (_num(r.get("engine_waiting_max")) for r in requests) if v is not None]
+    aligned = sum(1 for r in requests if (_int(r.get("engine_samples")) or 0) > 0)
     schema = [v for v in (_num(r.get("schema_tokens_est")) for r in requests if (_int(r.get("tools_count")) or 0) > 0) if v is not None]
     prompt_sum = sum(prompt)
     cached_sum = sum(cached)
@@ -153,6 +158,11 @@ def _request_metrics(requests: list[dict[str, Any]]) -> dict[str, Any]:
         "mean_ttft_ms": _mean(ttft),
         "p95_ttft_ms": _percentile(ttft, 0.95),
         "mean_latency_ms": _mean(latency),
+        "mean_decode_ms": _mean(decode),
+        "mean_tpot_ms": _mean(tpot),
+        "engine_kv_peak_perc_max": round(max(kv_peaks), 6) if kv_peaks else None,
+        "engine_waiting_max": int(round(max(waits))) if waits else None,
+        "engine_aligned_requests": aligned,
         "exec_schema_tokens_est": int(max(schema)) if schema else None,
     }
 
@@ -206,6 +216,8 @@ def collect_run(run_dir: Path) -> dict[str, Any] | None:
         "critical_path_ms": row["critical_path_ms"],
         "wall_time_ms": derived.get("wall_time_ms"),
         "stage_duration_ms_total": summary.get("stage_duration_ms_total"),
+        "host": run_meta.get("host"),
+        "engine_metrics_present": (run_dir / "engine_metrics.jsonl").is_file(),
     }
     metrics.update(_request_metrics(_requests_for(run_dir, workflow)))
     return {
@@ -459,15 +471,355 @@ def render_markdown(data: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+MULTI_FEATURES: list[tuple[str, str]] = [
+    ("node_count", "工作流节点数"),
+    ("depth", "工作流深度"),
+    ("max_width", "最大宽度"),
+    ("plan_coverage", "计划覆盖率"),
+    ("cache_hit_ratio", "前缀缓存命中率"),
+    ("steps", "步数"),
+    ("llm_calls", "模型调用次数"),
+    ("tool_calls", "工具调用次数"),
+    ("plan_tokens", "规划 token"),
+    ("tokens", "总 token"),
+    ("max_prompt_tokens", "最大请求 prompt"),
+    ("rework_execution_count", "执行层返工事件"),
+    ("mean_ttft_ms", "平均 TTFT(ms)"),
+    ("mean_decode_ms", "平均 Decode(ms)"),
+    ("mean_tpot_ms", "平均 TPOT(ms/tok)"),
+]
+
+
+def _iqr(values: list[float]) -> float | None:
+    if len(values) < 2:
+        return 0.0 if values else None
+    q75 = _percentile(values, 0.75)
+    q25 = _percentile(values, 0.25)
+    if q75 is None or q25 is None:
+        return None
+    return round(q75 - q25, 4)
+
+
+def _resolve_arm_hardware(
+    runs_root: Path,
+    arm_id: str,
+    records: list[dict[str, Any]],
+) -> dict[str, Any] | None:
+    hw_data = _read_json(runs_root / f"_m1_{arm_id}" / "hardware.json")
+    host_from_runs = next(
+        (r.get("host") for r in records if isinstance(r.get("host"), dict) and r.get("host")),
+        None,
+    )
+    if not isinstance(hw_data, dict) and not isinstance(host_from_runs, dict):
+        return None
+    hw: dict[str, Any] = {}
+    if isinstance(host_from_runs, dict):
+        for key in ("id", "location", "role", "gpu"):
+            if host_from_runs.get(key):
+                hw["host_id" if key == "id" else ("gpu_name" if key == "gpu" else key)] = host_from_runs[key]
+    if isinstance(hw_data, dict):
+        for key in ("host_id", "gpu_name", "gpu_memory_total", "driver_version", "location", "torch_version", "vllm_version"):
+            if hw_data.get(key):
+                hw[key] = hw_data[key]
+    return hw or None
+
+
+def _arm_summary(
+    records: list[dict[str, Any]],
+    expected_cells: int,
+    arm_id: str,
+    label: str,
+    family: str,
+    hardware: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    status_counts: dict[str, int] = {}
+    for r in records:
+        st = str(r.get("status") or "unknown")
+        status_counts[st] = status_counts.get(st, 0) + 1
+    passed = [r for r in records if r.get("status") == "pass"]
+    valid = [r for r in records if r.get("status") in {"pass", "fail"}]
+    metrics_summary: dict[str, Any] = {}
+    all_runs_summary: dict[str, Any] = {}
+    for key, _ in MULTI_FEATURES:
+        nums = [v for v in (_num(r.get(key)) for r in passed) if v is not None]
+        metrics_summary[key] = {
+            "n": len(nums),
+            "mean": _mean(nums),
+            "median": _median(nums),
+            "iqr": _iqr(nums),
+        }
+        all_nums = [v for v in (_num(r.get(key)) for r in records) if v is not None]
+        all_runs_summary[key] = {
+            "n": len(all_nums),
+            "mean": _mean(all_nums),
+            "median": _median(all_nums),
+            "iqr": _iqr(all_nums),
+        }
+    engine_runs = sum(1 for r in records if r.get("engine_metrics_present"))
+    total_reqs = sum(int(r.get("request_count") or 0) for r in records)
+    aligned_reqs = sum(int(r.get("engine_aligned_requests") or 0) for r in records)
+    kv_vals = [v for v in (_num(r.get("engine_kv_peak_perc_max")) for r in records) if v is not None]
+    return {
+        "arm_id": arm_id,
+        "label": label,
+        "family": family,
+        "hardware": hardware,
+        "expected_cells": expected_cells,
+        "runs_present": len(records),
+        "status_counts": status_counts,
+        "pass_rate_overall": round(len(passed) / len(records), 4) if records else None,
+        "pass_rate_valid": round(len(passed) / len(valid), 4) if valid else None,
+        "engine_metrics_runs": engine_runs,
+        "engine_aligned_requests": aligned_reqs,
+        "total_requests": total_reqs,
+        "engine_aligned_requests_ratio": round(aligned_reqs / total_reqs, 4) if total_reqs > 0 else None,
+        "engine_kv_peak_perc_max": round(max(kv_vals), 6) if kv_vals else None,
+        "metrics": metrics_summary,
+        "all_runs_metrics": all_runs_summary,
+    }
+
+
+def build_multi_comparison(
+    runs_root: Path = RUNS_ROOT,
+    variants: tuple[str, ...] = ("v4pro", "qwen7b"),
+    seeds: tuple[int, ...] = (0, 1),
+    profile: str = PROFILE,
+) -> dict[str, Any]:
+    """Compare deepseek-flash baseline against multiple model variants and seeds."""
+    expected_cells = len(TASKS) * len(seeds)
+    arm_specs: list[tuple[str, str, str]] = [
+        ("flash", BASELINE_MODEL, "deepseek"),
+        *[
+            (v, str(VARIANTS[v]["label"]), str(VARIANTS[v].get("family", "other")))
+            for v in variants
+        ],
+    ]
+    cells: list[dict[str, Any]] = []
+    arm_records: dict[str, list[dict[str, Any]]] = {arm_id: [] for arm_id, _, _ in arm_specs}
+    for seed in seeds:
+        for task_id in TASKS:
+            cell: dict[str, Any] = {"task_id": task_id, "seed": seed, "arms": {}}
+            for arm_id, _, _ in arm_specs:
+                if arm_id == "flash":
+                    run_id = f"{task_id}-pilot-s{seed}-{profile}"
+                else:
+                    run_id = cmp_episode_id(task_id, arm_id, seed=seed, profile=profile)
+                run_dir = runs_root / run_id
+                collected = collect_run(run_dir) if run_dir.is_dir() else None
+                if collected is not None:
+                    m = collected["metrics"]
+                    cell["arms"][arm_id] = m
+                    arm_records[arm_id].append(m)
+                else:
+                    cell["arms"][arm_id] = None
+            cells.append(cell)
+
+    arms = {
+        arm_id: _arm_summary(
+            arm_records[arm_id],
+            expected_cells,
+            arm_id,
+            label,
+            family,
+            hardware=_resolve_arm_hardware(runs_root, arm_id, arm_records[arm_id]),
+        )
+        for arm_id, label, family in arm_specs
+    }
+
+    stability: dict[str, Any] = {}
+    for key, label in MULTI_FEATURES:
+        ratios: list[float] = []
+        within_25 = 0
+        for cell in cells:
+            base = cell["arms"].get("flash")
+            if not base or base.get("status") != "pass":
+                continue
+            b_val = _num(base.get(key))
+            if b_val is None or b_val == 0:
+                continue
+            for arm_id, _, _ in arm_specs[1:]:
+                comp = cell["arms"].get(arm_id)
+                if not comp or comp.get("status") != "pass":
+                    continue
+                c_val = _num(comp.get(key))
+                if c_val is None:
+                    continue
+                ratio = round(c_val / b_val, 4)
+                ratios.append(ratio)
+                if 0.75 <= ratio <= 1.25:
+                    within_25 += 1
+        frac = round(within_25 / len(ratios), 4) if ratios else None
+        classification = "insufficient_data" if not ratios else ("stable_invariant" if (frac or 0.0) >= 0.75 else "model_sensitive")
+        stability[key] = {
+            "label": label,
+            "n_pairs": len(ratios),
+            "median_ratio_vs_flash": _median(ratios),
+            "within_25pct": within_25,
+            "within_25pct_fraction": frac,
+            "classification": classification,
+        }
+
+    complete = all(arms[arm_id]["runs_present"] == expected_cells for arm_id, _, _ in arm_specs)
+    return {
+        "schema_version": "model_comparison.v2",
+        "variants": [arm_id for arm_id, _, _ in arm_specs],
+        "seeds": list(seeds),
+        "profile": profile,
+        "tasks": list(TASKS),
+        "expected_cells_per_arm": expected_cells,
+        "complete": complete,
+        "arms": arms,
+        "stability": stability,
+        "cells": cells,
+    }
+
+
+def render_multi_markdown(data: dict[str, Any]) -> str:
+    lines = [
+        "# 跨家族多模型多 Seed 对比报告（V2）",
+        "",
+        f"- 对比臂：{', '.join(data['variants'])}；Seeds：{data['seeds']}；Profile：`{data['profile']}`；每臂满配：{data['expected_cells_per_arm']} 条；complete={data['complete']}。",
+        "",
+        "## 1. 各模型臂汇总（成功运行均值 / 中位数 / IQR）",
+        "",
+        "| 模型臂 | 家族 | 硬件/端点 | 已有/预期 | 状态分布 | 总通过率 | 有效通过率 | 平均 tokens | 平均步数 | 缓存命中率 | 平均 TTFT(ms) | 平均 Decode(ms) | 引擎对齐请求 | KV 峰值 |",
+        "| --- | --- | --- | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+    ]
+    for arm_id in data["variants"]:
+        arm = data["arms"][arm_id]
+        ms = arm["metrics"]
+        hw = arm.get("hardware") if isinstance(arm.get("hardware"), dict) else None
+        if hw:
+            hw_parts = [str(hw.get("gpu_name") or hw.get("host_id") or "-")]
+            if hw.get("host_id") and hw.get("gpu_name"):
+                hw_parts.append(f"`{hw['host_id']}`")
+            hw_str = " / ".join(hw_parts)
+        else:
+            hw_str = "DeepSeek Cloud API"
+        aligned = f"{arm['engine_aligned_requests']}/{arm['total_requests']}" if arm["total_requests"] else "-"
+        lines.append(
+            "| %s | %s | %s | %s/%s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s |"
+            % (
+                arm["label"],
+                arm["family"],
+                hw_str,
+                arm["runs_present"],
+                arm["expected_cells"],
+                json.dumps(arm["status_counts"], ensure_ascii=False),
+                _fmt(arm["pass_rate_overall"], 4),
+                _fmt(arm["pass_rate_valid"], 4),
+                _fmt((ms.get("tokens") or {}).get("mean")),
+                _fmt((ms.get("steps") or {}).get("mean")),
+                _fmt((ms.get("cache_hit_ratio") or {}).get("mean"), 4),
+                _fmt((ms.get("mean_ttft_ms") or {}).get("mean")),
+                _fmt((ms.get("mean_decode_ms") or {}).get("mean")),
+                aligned,
+                _fmt(arm["engine_kv_peak_perc_max"], 4),
+            )
+        )
+    zero_pass_arms = [
+        data["arms"][arm_id]
+        for arm_id in data["variants"]
+        if data["arms"][arm_id]["runs_present"] > 0 and (data["arms"][arm_id]["pass_rate_overall"] or 0.0) == 0.0
+    ]
+    if zero_pass_arms:
+        lines.extend([
+            "",
+            "### 1.1 现象说明与 0% 通过率归因猜测",
+            "",
+        ])
+        for arm in zero_pass_arms:
+            am = arm.get("all_runs_metrics") or {}
+            lines.append(
+                f"- **{arm['label']}（`{arm['arm_id']}`，{arm['runs_present']}/{arm['expected_cells']} 条，状态 `{json.dumps(arm['status_counts'], ensure_ascii=False)}`）**："
+                f"全量运行均值为 tokens {_fmt((am.get('tokens') or {}).get('mean'))}、步数 {_fmt((am.get('steps') or {}).get('mean'))}、"
+                f"缓存命中率 {_fmt((am.get('cache_hit_ratio') or {}).get('mean'), 4)}、"
+                f"平均 TTFT {_fmt((am.get('mean_ttft_ms') or {}).get('mean'))} ms、"
+                f"平均 Decode {_fmt((am.get('mean_decode_ms') or {}).get('mean'))} ms、"
+                f"平均 TPOT {_fmt((am.get('mean_tpot_ms') or {}).get('mean'))} ms/tok。"
+            )
+            if arm["arm_id"] == "qwen7b":
+                lines.append(
+                    "  - **归因猜测**：猜测 `Qwen2.5-7B-Instruct`（7B 参数量）的复杂思考、规划与长工具链执行能力过弱，导致 L1 通过率为 0%（0/16）："
+                    "4 道数据分析题（8/8）均仅调用 `stage.mark` / `gate.request` 而跳过 `python.local` 与文件产出；"
+                    "SWE 题最高达 `0.9` 分（`l1-swe-001` s0 仅差 `tests_pass`），`l1-swe-003` 两 seed 触发了 vLLM `32,768` 上下文窗口与固定 `max_tokens=4096` 校验冲突（现已在 `agent.py`/`planner.py` 补上动态收缩防护）。"
+                    "后续 M2 将在更大参数量开源模型（如 `Qwen2.5-14B / 32B`）上补齐开源家族成功配对样本。"
+                )
+    lines.extend([
+        "",
+        "## 2. 跨模型特征稳定性剥离（相对 deepseek-flash 成功配对）",
+        "",
+        "| 特征 | 配对样本数 | 比值中位数 | ±25% 内比例 | 分类 |",
+        "| --- | ---: | ---: | ---: | --- |",
+    ])
+    for key, label in MULTI_FEATURES:
+        st = data["stability"][key]
+        frac_str = f"{st['within_25pct']}/{st['n_pairs']} ({_fmt((st['within_25pct_fraction'] or 0.0) * 100, 1)}%)" if st["n_pairs"] else "-"
+        lines.append(f"| {label}（`{key}`） | {st['n_pairs']} | {_fmt(st['median_ratio_vs_flash'], 4)} | {frac_str} | `{st['classification']}` |")
+    lines.append("")
+    return "\n".join(lines)
+
+
+def render_multi_svg(data: dict[str, Any]) -> str:
+    """Render an SVG bar chart comparing ±25% stability fraction across features."""
+    rows = [(key, label, data["stability"][key]) for key, label in MULTI_FEATURES if data["stability"][key]["n_pairs"] > 0]
+    width = 860
+    bar_h = 24
+    gap = 10
+    top = 56
+    height = top + max(1, len(rows)) * (bar_h + gap) + 40
+    parts = [
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="0 0 {width} {height}">',
+        '<rect width="100%" height="100%" fill="#ffffff"/>',
+        '<text x="24" y="32" font-family="sans-serif" font-size="16" font-weight="bold" fill="#111827">跨模型特征稳定性（±25% 区间占比：工作流不变量 vs 模型敏感变量）</text>',
+    ]
+    label_x = 24
+    bar_x = 280
+    bar_w = 440
+    for idx, (_key, label, st) in enumerate(rows):
+        y = top + idx * (bar_h + gap)
+        frac = float(st["within_25pct_fraction"] or 0.0)
+        fill = "#2563eb" if st["classification"] == "stable_invariant" else "#dc2626"
+        w = max(2, int(round(bar_w * frac)))
+        parts.append(f'<text x="{label_x}" y="{y + 17}" font-family="sans-serif" font-size="12" fill="#1f2937">{label}</text>')
+        parts.append(f'<rect x="{bar_x}" y="{y + 2}" width="{bar_w}" height="{bar_h - 4}" fill="#f3f4f6" rx="3"/>')
+        parts.append(f'<rect x="{bar_x}" y="{y + 2}" width="{w}" height="{bar_h - 4}" fill="{fill}" rx="3"/>')
+        parts.append(f'<text x="{bar_x + bar_w + 12}" y="{y + 17}" font-family="sans-serif" font-size="12" fill="#374151">{frac * 100:.1f}% (n={st["n_pairs"]})</text>')
+    parts.append("</svg>")
+    return "\n".join(parts) + "\n"
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--runs-root", type=Path, default=RUNS_ROOT)
     parser.add_argument("--variant", choices=sorted(VARIANTS), default="v4pro")
+    parser.add_argument("--v2", "--multi", dest="multi", action="store_true")
+    parser.add_argument("--variants", nargs="+", choices=sorted(VARIANTS), default=["v4pro", "qwen7b"])
+    parser.add_argument("--seeds", nargs="+", type=int, default=[0, 1])
     parser.add_argument("--out-dir", type=Path, default=OUT_DIR)
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
-    data = build_comparison(args.runs_root, args.variant)
     args.out_dir.mkdir(parents=True, exist_ok=True)
+    if args.multi:
+        data = build_multi_comparison(
+            args.runs_root,
+            variants=tuple(args.variants),
+            seeds=tuple(args.seeds),
+        )
+        json_path = args.out_dir / "model_comparison_v2.json"
+        md_path = args.out_dir / "model_comparison_v2.md"
+        svg_path = args.out_dir / "fig5_cross_family_invariance.svg"
+        json_path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        md_path.write_text(render_multi_markdown(data), encoding="utf-8")
+        svg_path.write_text(render_multi_svg(data), encoding="utf-8")
+        if args.json:
+            print(json.dumps(data, ensure_ascii=False, indent=2))
+        else:
+            print(f"wrote {json_path}")
+            print(f"wrote {md_path}")
+            print(f"wrote {svg_path}")
+        return 0
+    data = build_comparison(args.runs_root, args.variant)
     json_path = args.out_dir / "model_comparison.json"
     md_path = args.out_dir / "model_comparison.md"
     json_path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")

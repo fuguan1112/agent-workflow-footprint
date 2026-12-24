@@ -33,6 +33,8 @@ class Action:
     temperature: float | None = None
     finish_reason: str | None = None
     truncated: bool = False
+    started_at_unix: float | None = None
+    ended_at_unix: float | None = None
 
 
 @dataclass

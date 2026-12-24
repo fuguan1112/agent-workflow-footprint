@@ -27,6 +27,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from .vllm_metrics import align_request_engine_metrics, read_engine_metrics
+
 WORKFLOW_SCHEMA_VERSION = "workflow.v1"
 
 LOAD_COLUMNS = [
@@ -48,6 +50,8 @@ REQUEST_FIELDS = [
     "total_tokens", "cached_tokens", "cache_miss_tokens", "cache_hit_ratio",
     "context_delta_tokens", "ttft_ms", "latency_ms", "tools_count",
     "schema_chars", "schema_tokens_est",
+    "decode_ms", "tpot_ms", "engine_samples",
+    "engine_kv_peak_perc", "engine_waiting_max", "engine_running_max",
 ]
 
 TOOL_FIELDS = [
@@ -77,7 +81,7 @@ EXECUTION_REWORK_REASONS = (
     "stage_reopen",
     "plan_parse_retry",
 )
-INTERACTION_REWORK_REASONS = ("gate_rejection",)
+INTERACTION_REWORK_REASONS = ("gate_rejection", "gate_edit")
 REWORK_LAYER = {
     **{reason: "execution" for reason in EXECUTION_REWORK_REASONS},
     **{reason: "interaction" for reason in INTERACTION_REWORK_REASONS},
@@ -186,13 +190,22 @@ def classify_rework(
                 "stage": stage, "count": count,
             })
     for event in events:
-        if event.get("type") == "human_gate_decision" and event.get("decision") == "reject":
-            reasons["gate_rejection"] += 1
-            details.append({
-                "reason": "gate_rejection", "layer": "interaction",
-                "gate_id": event.get("gate_id"),
-                "detail": event.get("gate_reject_reason"),
-            })
+        if event.get("type") == "human_gate_decision":
+            decision = event.get("decision")
+            if decision == "reject":
+                reasons["gate_rejection"] += 1
+                details.append({
+                    "reason": "gate_rejection", "layer": "interaction",
+                    "gate_id": event.get("gate_id"),
+                    "detail": event.get("gate_reject_reason"),
+                })
+            elif decision == "edit":
+                reasons["gate_edit"] += 1
+                details.append({
+                    "reason": "gate_edit", "layer": "interaction",
+                    "gate_id": event.get("gate_id"),
+                    "detail": event.get("note") or event.get("gate_note") or event.get("gate_reject_reason"),
+                })
         if event.get("type") == "plan" and (_int(event.get("parse_retries")) or 0) > 0:
             retries = _int(event.get("parse_retries")) or 0
             reasons["plan_parse_retry"] += retries
@@ -1048,10 +1061,13 @@ def _bool(value: Any) -> bool | None:
 
 
 def request_records(
-    events: list[dict[str, Any]], spans: list[dict[str, Any]],
+    events: list[dict[str, Any]],
+    spans: list[dict[str, Any]],
+    engine_samples: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     """One record per LLM request (llm_call event), including the planner."""
     rows: list[dict[str, Any]] = []
+    samples = engine_samples or []
     for event in events:
         if event.get("type") != "llm_call":
             continue
@@ -1067,6 +1083,16 @@ def request_records(
         seq = _int(event.get("seq"))
         phase = event.get("phase")
         stage = "plan" if phase == "plan" else _active_stage(seq, spans)
+        ttft_val = _float(event.get("ttft_ms"))
+        latency_val = _float(event.get("latency_ms"))
+        aligned = align_request_engine_metrics(
+            samples,
+            _float(event.get("started_at_unix")),
+            _float(event.get("ended_at_unix")),
+            latency_ms=latency_val,
+            ttft_ms=ttft_val,
+            completion_tokens=tokens["completion_tokens"],
+        )
         rows.append({
             "request_index": len(rows) + 1,
             "seq": seq,
@@ -1088,11 +1114,17 @@ def request_records(
             "cache_miss_tokens": cache_miss_tokens,
             "cache_hit_ratio": cache_hit_ratio,
             "context_delta_tokens": _int(event.get("context_delta_tokens")),
-            "ttft_ms": _float(event.get("ttft_ms")),
-            "latency_ms": _float(event.get("latency_ms")),
+            "ttft_ms": ttft_val,
+            "latency_ms": latency_val,
             "tools_count": _int(event.get("tools_count")),
             "schema_chars": _int(event.get("schema_chars")),
             "schema_tokens_est": _int(event.get("schema_tokens_est")),
+            "decode_ms": aligned["decode_ms"],
+            "tpot_ms": aligned["tpot_ms"],
+            "engine_samples": aligned["engine_samples"],
+            "engine_kv_peak_perc": aligned["engine_kv_peak_perc"],
+            "engine_waiting_max": aligned["engine_waiting_max"],
+            "engine_running_max": aligned["engine_running_max"],
         })
     return rows
 
@@ -1233,9 +1265,10 @@ def write_workflow(run_dir: str | Path) -> dict[str, Any]:
     )
     _write_csv(paths["load"], LOAD_COLUMNS, load_csv_rows(workflow))
     events, _warnings = _read_events(Path(run_dir) / "trace.jsonl")
+    engine_samples = read_engine_metrics(Path(run_dir) / "engine_metrics.jsonl")
     spans = (workflow.get("derived") or {}).get("stage_spans") or []
     episode_id = (workflow.get("summary") or {}).get("episode_id")
-    request_rows = request_records(events, spans)
+    request_rows = request_records(events, spans, engine_samples=engine_samples)
     tool_rows = tool_records(events, spans)
     stage_rows = stage_records(workflow)
     _write_json(paths["requests"], {
