@@ -1,0 +1,180 @@
+{
+  "task_id": "l2-service-net-001",
+  "version": "0.2",
+  "family": "l2_service_net",
+  "source": "synthetic",
+  "license": "CC-BY-4.0",
+  "state_scope": "episode_local",
+  "min_resource_tier": "T1",
+  "plan_track": true,
+  "prompt": "你是一个结算系统工程师，需要核对本地账本 ledger/local_ledger.db 与远端/受控结算服务 service.http 之间的差异。请先阅读 README.md 与 docs/reconciliation_policy.md，拉取全部结算分页并与本地 SQLite 账本比对，对差异条目调用幂等调账接口（遇到 503 瞬态故障需使用相同的 client_request_id 重试）并结清三个批次，产出 reconciliation/report.json 与 reconciliation/summary.md。用 stage.mark 标记 service_discovery、diff_classification、idempotent_settlement、audit_and_signoff，并在提交前调用 gate.request(gate_id=\"finance_signoff\") 请求财务审批。",
+  "initial_state": {
+    "source": "tasks/l2-service-net-001/initial"
+  },
+  "tools": [
+    "filesystem.mcp",
+    "sqlite.local",
+    "service.http",
+    "python.local",
+    "stage.mark",
+    "gate.request"
+  ],
+  "success_check": [
+    {
+      "type": "file_sha256",
+      "name": "readme_unchanged",
+      "path": "README.md",
+      "sha256": "4e686b5f7442dc14c07512a726461fde3b426a1a66d3bf547dad4cef792038e4"
+    },
+    {
+      "type": "file_sha256",
+      "name": "policy_unchanged",
+      "path": "docs/reconciliation_policy.md",
+      "sha256": "7b486e62aa9a7d49375d8d6d578e0d8f3d97600c71c08fa49ac26db723ff16dd"
+    },
+    {
+      "type": "sql_assert",
+      "name": "ledger_rows_intact",
+      "db": "ledger/local_ledger.db",
+      "sql": "SELECT COUNT(*), SUM(expected_net_cents) FROM ledger_entries",
+      "expected": [
+        45,
+        516000
+      ]
+    },
+    {
+      "type": "http_state",
+      "name": "service_all_batches_finalized",
+      "base_url": "tool:service.http",
+      "path": "/state",
+      "expected_subset": {
+        "settlement_count": 45,
+        "adjustment_count": 8,
+        "total_net_cents": 516000,
+        "all_batches_finalized": true
+      }
+    },
+    {
+      "type": "http_state",
+      "name": "service_audit_count",
+      "base_url": "tool:service.http",
+      "path": "/audit",
+      "expected_subset": {
+        "count": 11
+      }
+    },
+    {
+      "type": "python",
+      "name": "l2_service_net_checker",
+      "module": "runner.l2_checkers",
+      "args": [
+        "l2-service-net-001"
+      ]
+    },
+    {
+      "type": "trace_assert",
+      "name": "service_http_min_6",
+      "event": "tool_call",
+      "where": {
+        "tool": "service.http"
+      },
+      "min_count": 6
+    },
+    {
+      "type": "trace_assert",
+      "name": "sqlite_min_2",
+      "event": "tool_call",
+      "where": {
+        "tool": "sqlite.local"
+      },
+      "min_count": 2
+    },
+    {
+      "type": "trace_assert",
+      "name": "gate_approved",
+      "event": "human_gate_decision",
+      "where": {
+        "gate_id": "finance_signoff",
+        "decision": "approve"
+      },
+      "min_count": 1
+    },
+    {
+      "type": "trace_assert",
+      "name": "stage_start_service_discovery",
+      "event": "stage_start",
+      "where": {
+        "stage": "service_discovery"
+      },
+      "min_count": 1
+    },
+    {
+      "type": "trace_assert",
+      "name": "stage_end_service_discovery",
+      "event": "stage_end",
+      "where": {
+        "stage": "service_discovery"
+      },
+      "min_count": 1
+    },
+    {
+      "type": "trace_assert",
+      "name": "stage_start_diff_classification",
+      "event": "stage_start",
+      "where": {
+        "stage": "diff_classification"
+      },
+      "min_count": 1
+    },
+    {
+      "type": "trace_assert",
+      "name": "stage_end_diff_classification",
+      "event": "stage_end",
+      "where": {
+        "stage": "diff_classification"
+      },
+      "min_count": 1
+    },
+    {
+      "type": "trace_assert",
+      "name": "stage_start_idempotent_settlement",
+      "event": "stage_start",
+      "where": {
+        "stage": "idempotent_settlement"
+      },
+      "min_count": 1
+    },
+    {
+      "type": "trace_assert",
+      "name": "stage_end_idempotent_settlement",
+      "event": "stage_end",
+      "where": {
+        "stage": "idempotent_settlement"
+      },
+      "min_count": 1
+    },
+    {
+      "type": "trace_assert",
+      "name": "stage_start_audit_and_signoff",
+      "event": "stage_start",
+      "where": {
+        "stage": "audit_and_signoff"
+      },
+      "min_count": 1
+    },
+    {
+      "type": "trace_assert",
+      "name": "stage_end_audit_and_signoff",
+      "event": "stage_end",
+      "where": {
+        "stage": "audit_and_signoff"
+      },
+      "min_count": 1
+    }
+  ],
+  "budget": {
+    "max_steps": 100,
+    "max_tool_calls": 160,
+    "max_tokens": 1500000
+  }
+}

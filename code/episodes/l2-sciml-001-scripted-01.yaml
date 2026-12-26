@@ -1,0 +1,25 @@
+{
+  "episode_id": "l2-sciml-001-scripted-01",
+  "task": "tasks/l2-sciml-001/task.json",
+  "agent": {
+    "kind": "scripted",
+    "script": "episodes/l2-sciml-001.script.json"
+  },
+  "tool_profile": "oracle",
+  "gate_mode": "scripted_user",
+  "gate_policy_id": "lenient",
+  "limits": {
+    "max_steps": 40,
+    "max_tool_calls": 60,
+    "max_tokens": 0
+  },
+  "tools": [
+    "filesystem.mcp",
+    "python.local",
+    "ml.train",
+    "stage.mark",
+    "gate.request"
+  ],
+  "seed": 0,
+  "parallelism": 1
+}

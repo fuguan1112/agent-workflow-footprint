@@ -1,0 +1,190 @@
+[
+  {
+    "type": "plan",
+    "steps": [
+      "Evaluate baseline",
+      "Cycle 1 tune",
+      "Cycle 2 tune",
+      "Document & CAB approval"
+    ]
+  },
+  {
+    "type": "tool_call",
+    "tool": "stage.mark",
+    "args": {
+      "op": "start",
+      "stage": "diagnose"
+    }
+  },
+  {
+    "type": "tool_call",
+    "tool": "sim.eval",
+    "args": {
+      "op": "evaluate"
+    }
+  },
+  {
+    "type": "tool_call",
+    "tool": "stage.mark",
+    "args": {
+      "op": "end",
+      "stage": "diagnose"
+    }
+  },
+  {
+    "type": "tool_call",
+    "tool": "stage.mark",
+    "args": {
+      "op": "start",
+      "stage": "tune"
+    }
+  },
+  {
+    "type": "tool_call",
+    "tool": "filesystem.mcp",
+    "args": {
+      "op": "write",
+      "path": "config/pipeline.json",
+      "content": "{\n  \"worker_concurrency\": 6,\n  \"max_batch_size\": 4,\n  \"batch_timeout_ms\": 30,\n  \"cache_mem_mb\": 1024,\n  \"cache_ttl_s\": 180,\n  \"retry_max_attempts\": 1,\n  \"queue_capacity\": 128\n}"
+    }
+  },
+  {
+    "type": "tool_call",
+    "tool": "stage.mark",
+    "args": {
+      "op": "end",
+      "stage": "tune"
+    }
+  },
+  {
+    "type": "tool_call",
+    "tool": "stage.mark",
+    "args": {
+      "op": "start",
+      "stage": "evaluate"
+    }
+  },
+  {
+    "type": "tool_call",
+    "tool": "sim.eval",
+    "args": {
+      "op": "evaluate"
+    }
+  },
+  {
+    "type": "tool_call",
+    "tool": "stage.mark",
+    "args": {
+      "op": "end",
+      "stage": "evaluate"
+    }
+  },
+  {
+    "type": "tool_call",
+    "tool": "stage.mark",
+    "args": {
+      "op": "start",
+      "stage": "diagnose"
+    }
+  },
+  {
+    "type": "tool_call",
+    "tool": "sim.eval",
+    "args": {
+      "op": "history"
+    }
+  },
+  {
+    "type": "tool_call",
+    "tool": "stage.mark",
+    "args": {
+      "op": "end",
+      "stage": "diagnose"
+    }
+  },
+  {
+    "type": "tool_call",
+    "tool": "stage.mark",
+    "args": {
+      "op": "start",
+      "stage": "tune"
+    }
+  },
+  {
+    "type": "tool_call",
+    "tool": "filesystem.mcp",
+    "args": {
+      "op": "write",
+      "path": "config/pipeline.json",
+      "content": "{\n  \"worker_concurrency\": 6,\n  \"max_batch_size\": 4,\n  \"batch_timeout_ms\": 30,\n  \"cache_mem_mb\": 2200,\n  \"cache_ttl_s\": 900,\n  \"retry_max_attempts\": 2,\n  \"queue_capacity\": 256\n}"
+    }
+  },
+  {
+    "type": "tool_call",
+    "tool": "stage.mark",
+    "args": {
+      "op": "end",
+      "stage": "tune"
+    }
+  },
+  {
+    "type": "tool_call",
+    "tool": "stage.mark",
+    "args": {
+      "op": "start",
+      "stage": "evaluate"
+    }
+  },
+  {
+    "type": "tool_call",
+    "tool": "sim.eval",
+    "args": {
+      "op": "evaluate"
+    }
+  },
+  {
+    "type": "tool_call",
+    "tool": "stage.mark",
+    "args": {
+      "op": "end",
+      "stage": "evaluate"
+    }
+  },
+  {
+    "type": "tool_call",
+    "tool": "stage.mark",
+    "args": {
+      "op": "start",
+      "stage": "cab_review"
+    }
+  },
+  {
+    "type": "tool_call",
+    "tool": "python.local",
+    "args": {
+      "op": "run",
+      "code": "import json, pathlib\npathlib.Path('ops').mkdir(parents=True, exist_ok=True)\npathlib.Path('ops/tuning_log.json').write_text(json.dumps({'iterations': [\n  {'round': 1, 'summary': 'baseline saturated'},\n  {'round': 2, 'summary': 'increased concurrency/batch, cache hit still below 0.72'},\n  {'round': 3, 'summary': 'tuned cache_mem_mb=2200, ttl=900, all 6 SLOs met'}\n]}, indent=2), encoding='utf-8')\npathlib.Path('ops/postmortem.md').write_text('# Postmortem\\n\\n## Bottleneck Analysis\\nLow concurrency and small cache.\\n\\n## Tuning Iterations\\n3 rounds.\\n\\n## Final Config\\nConverged under 4096 MB.\\n\\n## Residual Risks\\nMonitor burst traffic.\\n', encoding='utf-8')\n"
+    }
+  },
+  {
+    "type": "tool_call",
+    "tool": "gate.request",
+    "args": {
+      "op": "request",
+      "gate_id": "cab_approval",
+      "timeout_s": 5
+    }
+  },
+  {
+    "type": "tool_call",
+    "tool": "stage.mark",
+    "args": {
+      "op": "end",
+      "stage": "cab_review"
+    }
+  },
+  {
+    "type": "submit",
+    "answer": "Pipeline config converged across 3 sim.eval rounds."
+  }
+]

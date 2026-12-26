@@ -305,6 +305,11 @@ class Evaluator:
             sandboxed_command = [self._map_sandbox_arg(arg, copy_root) for arg in command]
             env = os.environ.copy()
             env["PYTHONDONTWRITEBYTECODE"] = "1"
+            code_root = str(Path(__file__).resolve().parents[1])
+            prior_pythonpath = env.get("PYTHONPATH", "")
+            env["PYTHONPATH"] = os.pathsep.join(
+                part for part in (str(copy_root), code_root, prior_pythonpath) if part
+            )
             proc = subprocess.run(
                 sandboxed_command,
                 cwd=str(copy_root),

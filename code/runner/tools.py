@@ -29,6 +29,7 @@ from typing import Any, Callable, ClassVar, Iterable
 from .episode import Observation
 from .observe import FootprintSampler, ResourceSampler
 from .service_registry import ServiceRegistry, terminate_process_tree, wait_port_released
+from .l2_tools import MlTrainAdapter, ServiceHttpAdapter, SimEvalAdapter
 from .tool_pool import MOCK_MANIFESTS
 
 def _utc_now() -> str:
@@ -2517,6 +2518,17 @@ def build_registry(
             ))
         elif name == "approval.local":
             registry.add(ApprovalAdapter(workspace, initial_source))
+        elif name == "ml.train":
+            registry.add(MlTrainAdapter(workspace, initial_source))
+        elif name == "service.http":
+            registry.add(ServiceHttpAdapter(
+                workspace,
+                initial_source,
+                options.get(name) or {},
+                service_registry=service_registry,
+            ))
+        elif name == "sim.eval":
+            registry.add(SimEvalAdapter(workspace, initial_source, options.get(name) or {}))
         elif name in MOCK_MANIFESTS:
             registry.add(MockAdapter(MOCK_MANIFESTS[name]))
         else:
@@ -2633,7 +2645,7 @@ class ToolRuntime:
             network_path = "local_loopback_twin"
         elif mock_tool or exec_mode == "mock_local":
             network_path = "mock"
-        elif exec_mode in {"local_deterministic", "mcp_stdio", "local_http"}:
+        elif exec_mode in {"local_deterministic", "local_compute", "mcp_stdio", "local_http"}:
             network_path = "local"
         else:
             network_path = "remote"
@@ -2735,7 +2747,7 @@ class ToolRuntime:
             status, error = "ok", ""
         except Exception as exc:  # noqa: BLE001 - tool errors are data
             content, status, error = "", "error", f"{type(exc).__name__}: {exc}"
-            if name in {"sqlite", "sqlite.local", "sqlite.mcp", "git.local", "pytest.local", "tickets.api", "approval.local", "python.local", "http.fetch", "stage.mark", "gate.request"} and isinstance(exc, (ValueError, FileNotFoundError)):
+            if name in {"sqlite", "sqlite.local", "sqlite.mcp", "git.local", "pytest.local", "tickets.api", "approval.local", "python.local", "http.fetch", "stage.mark", "gate.request", "ml.train", "service.http", "sim.eval"} and isinstance(exc, (ValueError, FileNotFoundError)):
                 origin_hint = "policy"
         finally:
             latency_ms = (time.perf_counter_ns() - t0) / 1e6
@@ -2757,7 +2769,7 @@ class ToolRuntime:
         resource_scope = dict(footprint.get("resource_scope") or {})
         resource_scope.update(adapter_meta.get("resource_scope") or {})
         exec_mode = str(adapter_meta.get("exec_mode") or self._manifests.get(name, {}).get("exec_mode") or self.exec_mode)
-        network_path = str(adapter_meta.get("network_path") or ("local" if exec_mode in {"local_deterministic", "mcp_stdio", "local_http"} else "remote"))
+        network_path = str(adapter_meta.get("network_path") or ("local" if exec_mode in {"local_deterministic", "local_compute", "mcp_stdio", "local_http"} else "remote"))
         return Observation(
             kind="tool_result",
             tool=name,

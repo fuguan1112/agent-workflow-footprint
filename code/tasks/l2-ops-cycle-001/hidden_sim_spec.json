@@ -1,0 +1,27 @@
+{
+  "slo_targets": {
+    "steady_p95_ms_max": 180.0,
+    "diurnal_p95_ms_max": 320.0,
+    "burst_p95_ms_max": 600.0,
+    "burst_drop_rate_max": 0.01,
+    "memory_mb_max": 4096.0,
+    "cache_hit_ratio_min": 0.72
+  },
+  "regimes": {
+    "steady": {
+      "rps": 90.0,
+      "base_service_ms": 22.0,
+      "working_set_mb": 900.0
+    },
+    "diurnal_peak": {
+      "rps": 165.0,
+      "base_service_ms": 25.0,
+      "working_set_mb": 1400.0
+    },
+    "burst_storm": {
+      "rps": 240.0,
+      "base_service_ms": 28.0,
+      "working_set_mb": 1800.0
+    }
+  }
+}

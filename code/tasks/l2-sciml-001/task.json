@@ -1,0 +1,175 @@
+{
+  "task_id": "l2-sciml-001",
+  "version": "0.2",
+  "family": "l2_sciml",
+  "source": "synthetic",
+  "license": "CC-BY-4.0",
+  "state_scope": "episode_local",
+  "min_resource_tier": "T2",
+  "plan_track": true,
+  "prompt": "你是一个机器学习科研助理，需要在受控工作区内完成一项分布偏移（Covariate Shift）鲁棒性实验全流程。请先阅读 README.md 与 paper/study_protocol.md，使用 python.local 进行数据清洗与分析，使用 ml.train 完成至少三组对照/消融实验，生成 analysis/experiment_summary.json、figures/ablation_comparison.svg 与 report/manuscript.md。请用 stage.mark 标记 data_audit、baseline_train、ablation_study、figure_and_summary、manuscript_and_review 五个阶段，并在提交前通过 gate.request(gate_id=\"reviewer_gate\") 请求审稿门批准。勿修改 data/、paper/ 与 README.md。",
+  "initial_state": {
+    "source": "tasks/l2-sciml-001/initial"
+  },
+  "tools": [
+    "filesystem.mcp",
+    "python.local",
+    "ml.train",
+    "stage.mark",
+    "gate.request"
+  ],
+  "success_check": [
+    {
+      "type": "file_sha256",
+      "name": "readme_unchanged",
+      "path": "README.md",
+      "sha256": "932d048862d156b0314d63e032c00a4d886138972ec1de1cbcbdba7204cb42dc"
+    },
+    {
+      "type": "file_sha256",
+      "name": "protocol_unchanged",
+      "path": "paper/study_protocol.md",
+      "sha256": "f532eba0aa9c9aad58ea6b06fe268c360cd0f4acbe6e66160446197f9ad23435"
+    },
+    {
+      "type": "file_sha256",
+      "name": "train_unchanged",
+      "path": "data/train.csv",
+      "sha256": "0b21b18d82a0352ce21c842aed87cd2a8773515160c8bd60390f113b4b78e6f3"
+    },
+    {
+      "type": "file_sha256",
+      "name": "val_unchanged",
+      "path": "data/val.csv",
+      "sha256": "3556423ddf8439a201ccadc77544db2b8e629b8a71f0a4b5ee5a621e63afe198"
+    },
+    {
+      "type": "file_sha256",
+      "name": "ood_unchanged",
+      "path": "data/test_ood.csv",
+      "sha256": "4f4c60e6a84e2ab247fa26f782709396655602d867ebbc215a05672bb449e331"
+    },
+    {
+      "type": "python",
+      "name": "l2_sciml_checker",
+      "module": "runner.l2_checkers",
+      "args": [
+        "l2-sciml-001"
+      ]
+    },
+    {
+      "type": "trace_assert",
+      "name": "ml_train_min_3",
+      "event": "tool_call",
+      "where": {
+        "tool": "ml.train"
+      },
+      "min_count": 3
+    },
+    {
+      "type": "trace_assert",
+      "name": "gate_approved",
+      "event": "human_gate_decision",
+      "where": {
+        "gate_id": "reviewer_gate",
+        "decision": "approve"
+      },
+      "min_count": 1
+    },
+    {
+      "type": "trace_assert",
+      "name": "stage_start_data_audit",
+      "event": "stage_start",
+      "where": {
+        "stage": "data_audit"
+      },
+      "min_count": 1
+    },
+    {
+      "type": "trace_assert",
+      "name": "stage_end_data_audit",
+      "event": "stage_end",
+      "where": {
+        "stage": "data_audit"
+      },
+      "min_count": 1
+    },
+    {
+      "type": "trace_assert",
+      "name": "stage_start_baseline_train",
+      "event": "stage_start",
+      "where": {
+        "stage": "baseline_train"
+      },
+      "min_count": 1
+    },
+    {
+      "type": "trace_assert",
+      "name": "stage_end_baseline_train",
+      "event": "stage_end",
+      "where": {
+        "stage": "baseline_train"
+      },
+      "min_count": 1
+    },
+    {
+      "type": "trace_assert",
+      "name": "stage_start_ablation_study",
+      "event": "stage_start",
+      "where": {
+        "stage": "ablation_study"
+      },
+      "min_count": 1
+    },
+    {
+      "type": "trace_assert",
+      "name": "stage_end_ablation_study",
+      "event": "stage_end",
+      "where": {
+        "stage": "ablation_study"
+      },
+      "min_count": 1
+    },
+    {
+      "type": "trace_assert",
+      "name": "stage_start_figure_and_summary",
+      "event": "stage_start",
+      "where": {
+        "stage": "figure_and_summary"
+      },
+      "min_count": 1
+    },
+    {
+      "type": "trace_assert",
+      "name": "stage_end_figure_and_summary",
+      "event": "stage_end",
+      "where": {
+        "stage": "figure_and_summary"
+      },
+      "min_count": 1
+    },
+    {
+      "type": "trace_assert",
+      "name": "stage_start_manuscript_and_review",
+      "event": "stage_start",
+      "where": {
+        "stage": "manuscript_and_review"
+      },
+      "min_count": 1
+    },
+    {
+      "type": "trace_assert",
+      "name": "stage_end_manuscript_and_review",
+      "event": "stage_end",
+      "where": {
+        "stage": "manuscript_and_review"
+      },
+      "min_count": 1
+    }
+  ],
+  "budget": {
+    "max_steps": 100,
+    "max_tool_calls": 140,
+    "max_tokens": 1500000
+  }
+}

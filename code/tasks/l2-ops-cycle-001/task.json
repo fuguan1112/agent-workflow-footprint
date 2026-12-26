@@ -1,0 +1,112 @@
+{
+  "task_id": "l2-ops-cycle-001",
+  "version": "0.2",
+  "family": "l2_ops_cycle",
+  "source": "synthetic",
+  "license": "CC-BY-4.0",
+  "state_scope": "episode_local",
+  "min_resource_tier": "T1",
+  "plan_track": true,
+  "prompt": "你是一个系统性能与容量工程师。当前 config/pipeline.json 存在明显性能瓶颈与 SLO 违例。请先阅读 README.md 与 docs/slo_charter.md，用 sim.eval 先评估初始基线，再通过 diagnose ⇄ tune ⇄ evaluate 环形迭代调优（至少 3 次 sim.eval 评估、至少 2 轮阶段循环），直至同时满足全部 6 项 SLO 约束。完成后输出 ops/tuning_log.json 与 ops/postmortem.md，标记 cab_review 阶段并调用 gate.request(gate_id=\"cab_approval\") 请求变更审批。",
+  "initial_state": {
+    "source": "tasks/l2-ops-cycle-001/initial"
+  },
+  "tools": [
+    "filesystem.mcp",
+    "sim.eval",
+    "python.local",
+    "stage.mark",
+    "gate.request"
+  ],
+  "success_check": [
+    {
+      "type": "file_sha256",
+      "name": "readme_unchanged",
+      "path": "README.md",
+      "sha256": "cba259d752c60f20b6fc4be90213ef087b6cefd380b9a2c2641517572d995cba"
+    },
+    {
+      "type": "file_sha256",
+      "name": "charter_unchanged",
+      "path": "docs/slo_charter.md",
+      "sha256": "122bf48b5fb3e9852aec742441056cdfad905b8e4bc4867f6e5bf7484f23b804"
+    },
+    {
+      "type": "python",
+      "name": "l2_ops_cycle_checker",
+      "module": "runner.l2_checkers",
+      "args": [
+        "l2-ops-cycle-001"
+      ]
+    },
+    {
+      "type": "trace_assert",
+      "name": "sim_eval_min_3",
+      "event": "tool_call",
+      "where": {
+        "tool": "sim.eval"
+      },
+      "min_count": 3
+    },
+    {
+      "type": "trace_assert",
+      "name": "stage_diagnose_cycle_min_2",
+      "event": "stage_start",
+      "where": {
+        "stage": "diagnose"
+      },
+      "min_count": 2
+    },
+    {
+      "type": "trace_assert",
+      "name": "stage_tune_cycle_min_2",
+      "event": "stage_start",
+      "where": {
+        "stage": "tune"
+      },
+      "min_count": 2
+    },
+    {
+      "type": "trace_assert",
+      "name": "stage_evaluate_cycle_min_2",
+      "event": "stage_start",
+      "where": {
+        "stage": "evaluate"
+      },
+      "min_count": 2
+    },
+    {
+      "type": "trace_assert",
+      "name": "stage_start_cab_review",
+      "event": "stage_start",
+      "where": {
+        "stage": "cab_review"
+      },
+      "min_count": 1
+    },
+    {
+      "type": "trace_assert",
+      "name": "stage_end_cab_review",
+      "event": "stage_end",
+      "where": {
+        "stage": "cab_review"
+      },
+      "min_count": 1
+    },
+    {
+      "type": "trace_assert",
+      "name": "gate_approved",
+      "event": "human_gate_decision",
+      "where": {
+        "gate_id": "cab_approval",
+        "decision": "approve"
+      },
+      "min_count": 1
+    }
+  ],
+  "budget": {
+    "max_steps": 100,
+    "max_tool_calls": 140,
+    "max_tokens": 1500000
+  }
+}

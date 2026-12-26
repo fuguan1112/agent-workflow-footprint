@@ -1,0 +1,384 @@
+{
+  "fault_config": {
+    "base_delay_ms": 20,
+    "jitter_ms": 15,
+    "transient_503_every": 4
+  },
+  "settlements": [
+    {
+      "settlement_id": "STL-001",
+      "batch_id": "BATCH-01",
+      "reported_net_cents": 10500,
+      "adjusted_cents": 0,
+      "net_cents": 10500,
+      "currency": "USD"
+    },
+    {
+      "settlement_id": "STL-002",
+      "batch_id": "BATCH-01",
+      "reported_net_cents": 11000,
+      "adjusted_cents": 0,
+      "net_cents": 11000,
+      "currency": "USD"
+    },
+    {
+      "settlement_id": "STL-003",
+      "batch_id": "BATCH-01",
+      "reported_net_cents": 11500,
+      "adjusted_cents": 0,
+      "net_cents": 11500,
+      "currency": "USD"
+    },
+    {
+      "settlement_id": "STL-004",
+      "batch_id": "BATCH-01",
+      "reported_net_cents": 13500,
+      "adjusted_cents": 0,
+      "net_cents": 13500,
+      "currency": "USD"
+    },
+    {
+      "settlement_id": "STL-005",
+      "batch_id": "BATCH-01",
+      "reported_net_cents": 12500,
+      "adjusted_cents": 0,
+      "net_cents": 12500,
+      "currency": "USD"
+    },
+    {
+      "settlement_id": "STL-006",
+      "batch_id": "BATCH-01",
+      "reported_net_cents": 13000,
+      "adjusted_cents": 0,
+      "net_cents": 13000,
+      "currency": "USD"
+    },
+    {
+      "settlement_id": "STL-007",
+      "batch_id": "BATCH-01",
+      "reported_net_cents": 10000,
+      "adjusted_cents": 0,
+      "net_cents": 10000,
+      "currency": "USD"
+    },
+    {
+      "settlement_id": "STL-008",
+      "batch_id": "BATCH-01",
+      "reported_net_cents": 10500,
+      "adjusted_cents": 0,
+      "net_cents": 10500,
+      "currency": "USD"
+    },
+    {
+      "settlement_id": "STL-009",
+      "batch_id": "BATCH-01",
+      "reported_net_cents": 13200,
+      "adjusted_cents": 0,
+      "net_cents": 13200,
+      "currency": "USD"
+    },
+    {
+      "settlement_id": "STL-010",
+      "batch_id": "BATCH-01",
+      "reported_net_cents": 11500,
+      "adjusted_cents": 0,
+      "net_cents": 11500,
+      "currency": "USD"
+    },
+    {
+      "settlement_id": "STL-011",
+      "batch_id": "BATCH-01",
+      "reported_net_cents": 12000,
+      "adjusted_cents": 0,
+      "net_cents": 12000,
+      "currency": "USD"
+    },
+    {
+      "settlement_id": "STL-012",
+      "batch_id": "BATCH-01",
+      "reported_net_cents": 12500,
+      "adjusted_cents": 0,
+      "net_cents": 12500,
+      "currency": "USD"
+    },
+    {
+      "settlement_id": "STL-013",
+      "batch_id": "BATCH-01",
+      "reported_net_cents": 13000,
+      "adjusted_cents": 0,
+      "net_cents": 13000,
+      "currency": "USD"
+    },
+    {
+      "settlement_id": "STL-014",
+      "batch_id": "BATCH-01",
+      "reported_net_cents": 14500,
+      "adjusted_cents": 0,
+      "net_cents": 14500,
+      "currency": "USD"
+    },
+    {
+      "settlement_id": "STL-015",
+      "batch_id": "BATCH-01",
+      "reported_net_cents": 10500,
+      "adjusted_cents": 0,
+      "net_cents": 10500,
+      "currency": "USD"
+    },
+    {
+      "settlement_id": "STL-016",
+      "batch_id": "BATCH-02",
+      "reported_net_cents": 11000,
+      "adjusted_cents": 0,
+      "net_cents": 11000,
+      "currency": "USD"
+    },
+    {
+      "settlement_id": "STL-017",
+      "batch_id": "BATCH-02",
+      "reported_net_cents": 11500,
+      "adjusted_cents": 0,
+      "net_cents": 11500,
+      "currency": "USD"
+    },
+    {
+      "settlement_id": "STL-018",
+      "batch_id": "BATCH-02",
+      "reported_net_cents": 12000,
+      "adjusted_cents": 0,
+      "net_cents": 12000,
+      "currency": "USD"
+    },
+    {
+      "settlement_id": "STL-019",
+      "batch_id": "BATCH-02",
+      "reported_net_cents": 15500,
+      "adjusted_cents": 0,
+      "net_cents": 15500,
+      "currency": "USD"
+    },
+    {
+      "settlement_id": "STL-020",
+      "batch_id": "BATCH-02",
+      "reported_net_cents": 13000,
+      "adjusted_cents": 0,
+      "net_cents": 13000,
+      "currency": "USD"
+    },
+    {
+      "settlement_id": "STL-021",
+      "batch_id": "BATCH-02",
+      "reported_net_cents": 10000,
+      "adjusted_cents": 0,
+      "net_cents": 10000,
+      "currency": "USD"
+    },
+    {
+      "settlement_id": "STL-022",
+      "batch_id": "BATCH-02",
+      "reported_net_cents": 10500,
+      "adjusted_cents": 0,
+      "net_cents": 10500,
+      "currency": "USD"
+    },
+    {
+      "settlement_id": "STL-023",
+      "batch_id": "BATCH-02",
+      "reported_net_cents": 17800,
+      "adjusted_cents": 0,
+      "net_cents": 17800,
+      "currency": "USD"
+    },
+    {
+      "settlement_id": "STL-024",
+      "batch_id": "BATCH-02",
+      "reported_net_cents": 11500,
+      "adjusted_cents": 0,
+      "net_cents": 11500,
+      "currency": "USD"
+    },
+    {
+      "settlement_id": "STL-025",
+      "batch_id": "BATCH-02",
+      "reported_net_cents": 12000,
+      "adjusted_cents": 0,
+      "net_cents": 12000,
+      "currency": "USD"
+    },
+    {
+      "settlement_id": "STL-026",
+      "batch_id": "BATCH-02",
+      "reported_net_cents": 12500,
+      "adjusted_cents": 0,
+      "net_cents": 12500,
+      "currency": "USD"
+    },
+    {
+      "settlement_id": "STL-027",
+      "batch_id": "BATCH-02",
+      "reported_net_cents": 13000,
+      "adjusted_cents": 0,
+      "net_cents": 13000,
+      "currency": "USD"
+    },
+    {
+      "settlement_id": "STL-028",
+      "batch_id": "BATCH-02",
+      "reported_net_cents": 14200,
+      "adjusted_cents": 0,
+      "net_cents": 14200,
+      "currency": "USD"
+    },
+    {
+      "settlement_id": "STL-029",
+      "batch_id": "BATCH-02",
+      "reported_net_cents": 10500,
+      "adjusted_cents": 0,
+      "net_cents": 10500,
+      "currency": "USD"
+    },
+    {
+      "settlement_id": "STL-030",
+      "batch_id": "BATCH-02",
+      "reported_net_cents": 11000,
+      "adjusted_cents": 0,
+      "net_cents": 11000,
+      "currency": "USD"
+    },
+    {
+      "settlement_id": "STL-031",
+      "batch_id": "BATCH-03",
+      "reported_net_cents": 11500,
+      "adjusted_cents": 0,
+      "net_cents": 11500,
+      "currency": "USD"
+    },
+    {
+      "settlement_id": "STL-032",
+      "batch_id": "BATCH-03",
+      "reported_net_cents": 12000,
+      "adjusted_cents": 0,
+      "net_cents": 12000,
+      "currency": "USD"
+    },
+    {
+      "settlement_id": "STL-033",
+      "batch_id": "BATCH-03",
+      "reported_net_cents": 12500,
+      "adjusted_cents": 0,
+      "net_cents": 12500,
+      "currency": "USD"
+    },
+    {
+      "settlement_id": "STL-034",
+      "batch_id": "BATCH-03",
+      "reported_net_cents": 13000,
+      "adjusted_cents": 0,
+      "net_cents": 13000,
+      "currency": "USD"
+    },
+    {
+      "settlement_id": "STL-035",
+      "batch_id": "BATCH-03",
+      "reported_net_cents": 9650,
+      "adjusted_cents": 0,
+      "net_cents": 9650,
+      "currency": "USD"
+    },
+    {
+      "settlement_id": "STL-036",
+      "batch_id": "BATCH-03",
+      "reported_net_cents": 10500,
+      "adjusted_cents": 0,
+      "net_cents": 10500,
+      "currency": "USD"
+    },
+    {
+      "settlement_id": "STL-037",
+      "batch_id": "BATCH-03",
+      "reported_net_cents": 11000,
+      "adjusted_cents": 0,
+      "net_cents": 11000,
+      "currency": "USD"
+    },
+    {
+      "settlement_id": "STL-038",
+      "batch_id": "BATCH-03",
+      "reported_net_cents": 11500,
+      "adjusted_cents": 0,
+      "net_cents": 11500,
+      "currency": "USD"
+    },
+    {
+      "settlement_id": "STL-039",
+      "batch_id": "BATCH-03",
+      "reported_net_cents": 12000,
+      "adjusted_cents": 0,
+      "net_cents": 12000,
+      "currency": "USD"
+    },
+    {
+      "settlement_id": "STL-040",
+      "batch_id": "BATCH-03",
+      "reported_net_cents": 12500,
+      "adjusted_cents": 0,
+      "net_cents": 12500,
+      "currency": "USD"
+    },
+    {
+      "settlement_id": "STL-041",
+      "batch_id": "BATCH-03",
+      "reported_net_cents": 13000,
+      "adjusted_cents": 0,
+      "net_cents": 13000,
+      "currency": "USD"
+    },
+    {
+      "settlement_id": "STL-042",
+      "batch_id": "BATCH-03",
+      "reported_net_cents": 10000,
+      "adjusted_cents": 0,
+      "net_cents": 10000,
+      "currency": "USD"
+    },
+    {
+      "settlement_id": "STL-043",
+      "batch_id": "BATCH-03",
+      "reported_net_cents": 10500,
+      "adjusted_cents": 0,
+      "net_cents": 10500,
+      "currency": "USD"
+    },
+    {
+      "settlement_id": "STL-044",
+      "batch_id": "BATCH-03",
+      "reported_net_cents": 10350,
+      "adjusted_cents": 0,
+      "net_cents": 10350,
+      "currency": "USD"
+    },
+    {
+      "settlement_id": "STL-045",
+      "batch_id": "BATCH-03",
+      "reported_net_cents": 11500,
+      "adjusted_cents": 0,
+      "net_cents": 11500,
+      "currency": "USD"
+    }
+  ],
+  "adjustments": [],
+  "idempotency": {},
+  "batches": {
+    "BATCH-01": {
+      "finalized": false
+    },
+    "BATCH-02": {
+      "finalized": false
+    },
+    "BATCH-03": {
+      "finalized": false
+    }
+  },
+  "audit": [],
+  "request_count": 0
+}

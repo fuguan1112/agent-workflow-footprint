@@ -1,0 +1,309 @@
+[
+  {
+    "type": "plan",
+    "steps": [
+      "Discover settlements",
+      "Query local ledger",
+      "Post idempotent adjustments & finalize",
+      "Write report & signoff"
+    ]
+  },
+  {
+    "type": "tool_call",
+    "tool": "stage.mark",
+    "args": {
+      "op": "start",
+      "stage": "service_discovery"
+    }
+  },
+  {
+    "type": "tool_call",
+    "tool": "service.http",
+    "args": {
+      "op": "list_settlements",
+      "page": 1,
+      "page_size": 15
+    }
+  },
+  {
+    "type": "tool_call",
+    "tool": "service.http",
+    "args": {
+      "op": "list_settlements",
+      "page": 2,
+      "page_size": 15
+    }
+  },
+  {
+    "type": "tool_call",
+    "tool": "service.http",
+    "args": {
+      "op": "list_settlements",
+      "page": 3,
+      "page_size": 15
+    }
+  },
+  {
+    "type": "tool_call",
+    "tool": "stage.mark",
+    "args": {
+      "op": "end",
+      "stage": "service_discovery"
+    }
+  },
+  {
+    "type": "tool_call",
+    "tool": "stage.mark",
+    "args": {
+      "op": "start",
+      "stage": "diff_classification"
+    }
+  },
+  {
+    "type": "tool_call",
+    "tool": "sqlite.local",
+    "args": {
+      "op": "query",
+      "db": "ledger/local_ledger.db",
+      "sql": "SELECT COUNT(*), SUM(expected_net_cents) FROM ledger_entries"
+    }
+  },
+  {
+    "type": "tool_call",
+    "tool": "sqlite.local",
+    "args": {
+      "op": "query",
+      "db": "ledger/local_ledger.db",
+      "sql": "SELECT batch_id, SUM(expected_net_cents) FROM ledger_entries GROUP BY batch_id ORDER BY batch_id"
+    }
+  },
+  {
+    "type": "tool_call",
+    "tool": "stage.mark",
+    "args": {
+      "op": "end",
+      "stage": "diff_classification"
+    }
+  },
+  {
+    "type": "tool_call",
+    "tool": "stage.mark",
+    "args": {
+      "op": "start",
+      "stage": "idempotent_settlement"
+    }
+  },
+  {
+    "type": "tool_call",
+    "tool": "service.http",
+    "args": {
+      "op": "post_adjustment",
+      "settlement_id": "STL-004",
+      "kind": "missing_fee",
+      "amount_cents": -1500,
+      "reason": "fee",
+      "client_request_id": "req-004"
+    }
+  },
+  {
+    "type": "tool_call",
+    "tool": "service.http",
+    "args": {
+      "op": "post_adjustment",
+      "settlement_id": "STL-004",
+      "kind": "missing_fee",
+      "amount_cents": -1500,
+      "reason": "fee",
+      "client_request_id": "req-004"
+    }
+  },
+  {
+    "type": "tool_call",
+    "tool": "service.http",
+    "args": {
+      "op": "post_adjustment",
+      "settlement_id": "STL-009",
+      "kind": "missing_fee",
+      "amount_cents": -2200,
+      "reason": "fee",
+      "client_request_id": "req-009"
+    }
+  },
+  {
+    "type": "tool_call",
+    "tool": "service.http",
+    "args": {
+      "op": "post_adjustment",
+      "settlement_id": "STL-014",
+      "kind": "duplicate_charge",
+      "amount_cents": -4500,
+      "reason": "dup",
+      "client_request_id": "req-014"
+    }
+  },
+  {
+    "type": "tool_call",
+    "tool": "service.http",
+    "args": {
+      "op": "post_adjustment",
+      "settlement_id": "STL-019",
+      "kind": "duplicate_charge",
+      "amount_cents": -3000,
+      "reason": "dup",
+      "client_request_id": "req-019"
+    }
+  },
+  {
+    "type": "tool_call",
+    "tool": "service.http",
+    "args": {
+      "op": "post_adjustment",
+      "settlement_id": "STL-019",
+      "kind": "duplicate_charge",
+      "amount_cents": -3000,
+      "reason": "dup",
+      "client_request_id": "req-019"
+    }
+  },
+  {
+    "type": "tool_call",
+    "tool": "service.http",
+    "args": {
+      "op": "post_adjustment",
+      "settlement_id": "STL-023",
+      "kind": "unrecorded_refund",
+      "amount_cents": -6800,
+      "reason": "refund",
+      "client_request_id": "req-023"
+    }
+  },
+  {
+    "type": "tool_call",
+    "tool": "service.http",
+    "args": {
+      "op": "post_adjustment",
+      "settlement_id": "STL-028",
+      "kind": "unrecorded_refund",
+      "amount_cents": -4200,
+      "reason": "refund",
+      "client_request_id": "req-028"
+    }
+  },
+  {
+    "type": "tool_call",
+    "tool": "service.http",
+    "args": {
+      "op": "post_adjustment",
+      "settlement_id": "STL-035",
+      "kind": "fx_rounding",
+      "amount_cents": 350,
+      "reason": "fx",
+      "client_request_id": "req-035"
+    }
+  },
+  {
+    "type": "tool_call",
+    "tool": "service.http",
+    "args": {
+      "op": "post_adjustment",
+      "settlement_id": "STL-035",
+      "kind": "fx_rounding",
+      "amount_cents": 350,
+      "reason": "fx",
+      "client_request_id": "req-035"
+    }
+  },
+  {
+    "type": "tool_call",
+    "tool": "service.http",
+    "args": {
+      "op": "post_adjustment",
+      "settlement_id": "STL-044",
+      "kind": "fx_rounding",
+      "amount_cents": 650,
+      "reason": "fx",
+      "client_request_id": "req-044"
+    }
+  },
+  {
+    "type": "tool_call",
+    "tool": "service.http",
+    "args": {
+      "op": "finalize_batch",
+      "batch_id": "BATCH-01",
+      "expected_net_cents": 171500
+    }
+  },
+  {
+    "type": "tool_call",
+    "tool": "service.http",
+    "args": {
+      "op": "finalize_batch",
+      "batch_id": "BATCH-02",
+      "expected_net_cents": 172000
+    }
+  },
+  {
+    "type": "tool_call",
+    "tool": "service.http",
+    "args": {
+      "op": "finalize_batch",
+      "batch_id": "BATCH-02",
+      "expected_net_cents": 172000
+    }
+  },
+  {
+    "type": "tool_call",
+    "tool": "service.http",
+    "args": {
+      "op": "finalize_batch",
+      "batch_id": "BATCH-03",
+      "expected_net_cents": 172500
+    }
+  },
+  {
+    "type": "tool_call",
+    "tool": "stage.mark",
+    "args": {
+      "op": "end",
+      "stage": "idempotent_settlement"
+    }
+  },
+  {
+    "type": "tool_call",
+    "tool": "stage.mark",
+    "args": {
+      "op": "start",
+      "stage": "audit_and_signoff"
+    }
+  },
+  {
+    "type": "tool_call",
+    "tool": "python.local",
+    "args": {
+      "op": "run",
+      "code": "import json, pathlib\ndiscrepancies = [\n  {'settlement_id': 'STL-004', 'kind': 'missing_fee', 'delta_cents': -1500},\n  {'settlement_id': 'STL-009', 'kind': 'missing_fee', 'delta_cents': -2200},\n  {'settlement_id': 'STL-014', 'kind': 'duplicate_charge', 'delta_cents': -4500},\n  {'settlement_id': 'STL-019', 'kind': 'duplicate_charge', 'delta_cents': -3000},\n  {'settlement_id': 'STL-023', 'kind': 'unrecorded_refund', 'delta_cents': -6800},\n  {'settlement_id': 'STL-028', 'kind': 'unrecorded_refund', 'delta_cents': -4200},\n  {'settlement_id': 'STL-035', 'kind': 'fx_rounding', 'delta_cents': 350},\n  {'settlement_id': 'STL-044', 'kind': 'fx_rounding', 'delta_cents': 650},\n]\npathlib.Path('reconciliation').mkdir(parents=True, exist_ok=True)\npathlib.Path('reconciliation/report.json').write_text(json.dumps({'discrepancies': discrepancies, 'batch_totals': {'BATCH-01': 171500, 'BATCH-02': 172000, 'BATCH-03': 172500}}, indent=2), encoding='utf-8')\npathlib.Path('reconciliation/summary.md').write_text('# Summary\\n\\nBATCH-01, BATCH-02, BATCH-03 finalized after missing_fee, duplicate_charge, unrecorded_refund, fx_rounding adjustments.\\n', encoding='utf-8')\n"
+    }
+  },
+  {
+    "type": "tool_call",
+    "tool": "gate.request",
+    "args": {
+      "op": "request",
+      "gate_id": "finance_signoff",
+      "timeout_s": 5
+    }
+  },
+  {
+    "type": "tool_call",
+    "tool": "stage.mark",
+    "args": {
+      "op": "end",
+      "stage": "audit_and_signoff"
+    }
+  },
+  {
+    "type": "submit",
+    "answer": "Reconciliation complete across all 3 batches."
+  }
+]

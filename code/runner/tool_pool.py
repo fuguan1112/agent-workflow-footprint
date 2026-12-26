@@ -28,6 +28,33 @@ CORE_SWE = [
     "stage.mark",
 ]
 
+CORE_L2_SCIML = [
+    "filesystem.mcp",
+    "python.local",
+    "ml.train",
+    "stage.mark",
+    "gate.request",
+]
+
+CORE_L2_SWE = list(CORE_SWE)
+
+CORE_L2_SERVICE = [
+    "filesystem.mcp",
+    "sqlite.local",
+    "service.http",
+    "python.local",
+    "stage.mark",
+    "gate.request",
+]
+
+CORE_L2_CYCLE = [
+    "filesystem.mcp",
+    "sim.eval",
+    "python.local",
+    "stage.mark",
+    "gate.request",
+]
+
 
 def _mock(
     name: str,

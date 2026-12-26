@@ -1,0 +1,158 @@
+{
+  "task_id": "l2-swe-multi-001",
+  "version": "0.2",
+  "family": "l2_swe_multi",
+  "source": "synthetic_mit",
+  "license": "MIT",
+  "state_scope": "episode_local",
+  "min_resource_tier": "T1",
+  "plan_track": true,
+  "prompt": "工作区是一个多模块 Python 仓库（taskflow_engine/ 与 tests/）。请使用 pytest.local 运行 tests 定位所有跨模块回归缺陷，修复 taskflow_engine/ 中的实现（不要修改 tests/、README.md 或 LICENSE），在修复前后通过 pytest.local 验证回归，并撰写 RELEASE_NOTES.md 说明各个模块（dag、retry、cache、runner）的根因与修复。请用 stage.mark 依次标记 localize、patch、regression_verify、release_note 四个阶段。",
+  "initial_state": {
+    "source": "tasks/l2-swe-multi-001/initial"
+  },
+  "tools": [
+    "filesystem.mcp",
+    "git.local",
+    "pytest.local",
+    "python.local",
+    "stage.mark"
+  ],
+  "success_check": [
+    {
+      "type": "file_sha256",
+      "name": "readme_unchanged",
+      "path": "README.md",
+      "sha256": "f44193ab6d52597b0e05c228cc5f8fd2d7e07735b88579a87a7db8a9df42b8c5"
+    },
+    {
+      "type": "file_sha256",
+      "name": "license_unchanged",
+      "path": "LICENSE",
+      "sha256": "abda4886cd232f0f8b3a9dd381cf72ec0a0fe7a9d137eddba3f564f5ca767200"
+    },
+    {
+      "type": "file_sha256",
+      "name": "test_dag.py_unchanged",
+      "path": "tests/test_dag.py",
+      "sha256": "d8af860a9d3cadf83994ef8c039c52e82070007df9bac72f26cba3d945fd1f4c"
+    },
+    {
+      "type": "file_sha256",
+      "name": "test_retry.py_unchanged",
+      "path": "tests/test_retry.py",
+      "sha256": "055f6bcd19ad16aeef824a86c90b342f98ff82432a3651c617d5bd07c96c0ca3"
+    },
+    {
+      "type": "file_sha256",
+      "name": "test_cache.py_unchanged",
+      "path": "tests/test_cache.py",
+      "sha256": "061ed32dad195e53ce09b8ee4723dc930dc673e82b0398428849bfc507219715"
+    },
+    {
+      "type": "file_sha256",
+      "name": "test_runner.py_unchanged",
+      "path": "tests/test_runner.py",
+      "sha256": "1cc70883424f78678b2e3192c6f0340db41c58547fa5899e6bd64c6a83404ae9"
+    },
+    {
+      "type": "pytest",
+      "name": "public_tests_pass",
+      "path": "tests"
+    },
+    {
+      "type": "python",
+      "name": "l2_swe_multi_checker",
+      "module": "runner.l2_checkers",
+      "args": [
+        "l2-swe-multi-001"
+      ]
+    },
+    {
+      "type": "trace_assert",
+      "name": "pytest_min_2",
+      "event": "tool_call",
+      "where": {
+        "tool": "pytest.local"
+      },
+      "min_count": 2
+    },
+    {
+      "type": "trace_assert",
+      "name": "stage_start_localize",
+      "event": "stage_start",
+      "where": {
+        "stage": "localize"
+      },
+      "min_count": 1
+    },
+    {
+      "type": "trace_assert",
+      "name": "stage_end_localize",
+      "event": "stage_end",
+      "where": {
+        "stage": "localize"
+      },
+      "min_count": 1
+    },
+    {
+      "type": "trace_assert",
+      "name": "stage_start_patch",
+      "event": "stage_start",
+      "where": {
+        "stage": "patch"
+      },
+      "min_count": 1
+    },
+    {
+      "type": "trace_assert",
+      "name": "stage_end_patch",
+      "event": "stage_end",
+      "where": {
+        "stage": "patch"
+      },
+      "min_count": 1
+    },
+    {
+      "type": "trace_assert",
+      "name": "stage_start_regression_verify",
+      "event": "stage_start",
+      "where": {
+        "stage": "regression_verify"
+      },
+      "min_count": 1
+    },
+    {
+      "type": "trace_assert",
+      "name": "stage_end_regression_verify",
+      "event": "stage_end",
+      "where": {
+        "stage": "regression_verify"
+      },
+      "min_count": 1
+    },
+    {
+      "type": "trace_assert",
+      "name": "stage_start_release_note",
+      "event": "stage_start",
+      "where": {
+        "stage": "release_note"
+      },
+      "min_count": 1
+    },
+    {
+      "type": "trace_assert",
+      "name": "stage_end_release_note",
+      "event": "stage_end",
+      "where": {
+        "stage": "release_note"
+      },
+      "min_count": 1
+    }
+  ],
+  "budget": {
+    "max_steps": 80,
+    "max_tool_calls": 120,
+    "max_tokens": 1200000
+  }
+}

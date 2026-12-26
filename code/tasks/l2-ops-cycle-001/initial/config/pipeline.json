@@ -1,0 +1,9 @@
+{
+  "worker_concurrency": 2,
+  "max_batch_size": 1,
+  "batch_timeout_ms": 10,
+  "cache_mem_mb": 256,
+  "cache_ttl_s": 30,
+  "retry_max_attempts": 0,
+  "queue_capacity": 64
+}

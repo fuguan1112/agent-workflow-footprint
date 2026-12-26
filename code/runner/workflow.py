@@ -166,9 +166,9 @@ def classify_rework(
         args = json.dumps(event.get("args"), sort_keys=True, ensure_ascii=False)
         key = (tool, args)
         if key in seen_calls:
-            if tool in {"git.local", "pytest.local"}:
+            if tool in {"git.local", "pytest.local", "sim.eval"}:
                 reason = "repeated_validation"
-            elif tool == "python.local":
+            elif tool in {"python.local", "ml.train"}:
                 reason = "repeated_execution"
             elif tool == "filesystem.mcp":
                 reason = "repeated_read"

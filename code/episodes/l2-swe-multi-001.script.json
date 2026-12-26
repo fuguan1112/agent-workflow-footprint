@@ -1,0 +1,140 @@
+[
+  {
+    "type": "plan",
+    "steps": [
+      "Run tests to localize",
+      "Patch 4 modules",
+      "Verify regression",
+      "Write release notes"
+    ]
+  },
+  {
+    "type": "tool_call",
+    "tool": "stage.mark",
+    "args": {
+      "op": "start",
+      "stage": "localize"
+    }
+  },
+  {
+    "type": "tool_call",
+    "tool": "pytest.local",
+    "args": {
+      "op": "run",
+      "path": "tests"
+    }
+  },
+  {
+    "type": "tool_call",
+    "tool": "stage.mark",
+    "args": {
+      "op": "end",
+      "stage": "localize"
+    }
+  },
+  {
+    "type": "tool_call",
+    "tool": "stage.mark",
+    "args": {
+      "op": "start",
+      "stage": "patch"
+    }
+  },
+  {
+    "type": "tool_call",
+    "tool": "filesystem.mcp",
+    "args": {
+      "op": "write",
+      "path": "taskflow_engine/dag.py",
+      "content": "from __future__ import annotations\n\ndef topological_sort(graph: dict[str, list[str]]) -> list[str]:\n    visiting: set[str] = set()\n    visited: set[str] = set()\n    order: list[str] = []\n    def dfs(node: str) -> None:\n        if node in visited:\n            return\n        if node in visiting:\n            raise ValueError(f'cycle detected at {node}')\n        visiting.add(node)\n        for dep in graph.get(node, []):\n            dfs(dep)\n        visiting.remove(node)\n        visited.add(node)\n        order.append(node)\n    for node in sorted(graph.keys()):\n        dfs(node)\n    return order\n"
+    }
+  },
+  {
+    "type": "tool_call",
+    "tool": "filesystem.mcp",
+    "args": {
+      "op": "write",
+      "path": "taskflow_engine/retry_policy.py",
+      "content": "from __future__ import annotations\n\nclass RetryPolicy:\n    def __init__(self, max_attempts: int = 3, base_delay_s: float = 0.05, max_delay_s: float = 0.5) -> None:\n        self.max_attempts = max_attempts\n        self.base_delay_s = base_delay_s\n        self.max_delay_s = max_delay_s\n\n    def backoff_delay(self, attempt: int) -> float:\n        raw = self.base_delay_s * (2 ** max(0, attempt - 1))\n        return min(self.max_delay_s, raw)\n\n    def should_retry(self, attempt: int, retryable: bool) -> bool:\n        return retryable and attempt < self.max_attempts\n"
+    }
+  },
+  {
+    "type": "tool_call",
+    "tool": "filesystem.mcp",
+    "args": {
+      "op": "write",
+      "path": "taskflow_engine/serializer.py",
+      "content": "from __future__ import annotations\nimport json\n\ndef canonical_key(step_id: str, params: dict) -> str:\n    return f'{step_id}:' + json.dumps(params, sort_keys=True)\n"
+    }
+  },
+  {
+    "type": "tool_call",
+    "tool": "filesystem.mcp",
+    "args": {
+      "op": "write",
+      "path": "taskflow_engine/runner.py",
+      "content": "from __future__ import annotations\nimport time\nfrom .cache_store import CacheStore\nfrom .retry_policy import RetryPolicy\nfrom .scheduler import build_execution_plan\n\nclass WorkflowRunner:\n    def __init__(self, retry_policy: RetryPolicy | None = None, cache: CacheStore | None = None) -> None:\n        self.retry_policy = retry_policy or RetryPolicy()\n        self.cache = cache or CacheStore()\n\n    def execute(self, tasks: dict[str, dict]) -> dict[str, object]:\n        order = build_execution_plan(tasks)\n        outputs: dict[str, object] = {}\n        for name in order:\n            spec = tasks[name]\n            retryable = bool(spec.get('retryable', False))\n            attempt = 1\n            while True:\n                try:\n                    val = spec['fn'](outputs)\n                    break\n                except Exception:\n                    if not self.retry_policy.should_retry(attempt, retryable):\n                        raise\n                    delay = self.retry_policy.backoff_delay(attempt)\n                    if delay > 0:\n                        time.sleep(delay)\n                    attempt += 1\n            self.cache.set(name, {'deps': spec.get('deps') or []}, val)\n            outputs[name] = val\n        return outputs\n"
+    }
+  },
+  {
+    "type": "tool_call",
+    "tool": "stage.mark",
+    "args": {
+      "op": "end",
+      "stage": "patch"
+    }
+  },
+  {
+    "type": "tool_call",
+    "tool": "stage.mark",
+    "args": {
+      "op": "start",
+      "stage": "regression_verify"
+    }
+  },
+  {
+    "type": "tool_call",
+    "tool": "pytest.local",
+    "args": {
+      "op": "run",
+      "path": "tests"
+    }
+  },
+  {
+    "type": "tool_call",
+    "tool": "stage.mark",
+    "args": {
+      "op": "end",
+      "stage": "regression_verify"
+    }
+  },
+  {
+    "type": "tool_call",
+    "tool": "stage.mark",
+    "args": {
+      "op": "start",
+      "stage": "release_note"
+    }
+  },
+  {
+    "type": "tool_call",
+    "tool": "filesystem.mcp",
+    "args": {
+      "op": "write",
+      "path": "RELEASE_NOTES.md",
+      "content": "# Release Notes\n\nFixed cross-module bugs in dag topological sort and cycle check, retry exponential backoff cap, cache canonical key sorting, and runner retry/cache integration.\n"
+    }
+  },
+  {
+    "type": "tool_call",
+    "tool": "stage.mark",
+    "args": {
+      "op": "end",
+      "stage": "release_note"
+    }
+  },
+  {
+    "type": "submit",
+    "answer": "All 4 taskflow_engine modules fixed and verified."
+  }
+]
