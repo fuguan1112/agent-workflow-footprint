@@ -2,14 +2,14 @@
 
 # Complex-Task Agent Workflow & Spatiotemporal Load Dataset
 
-**Record not only whether an LLM agent answered correctly, but how it planned, what it executed, and what each node cost in time, tokens, and engine memory.**
+**Record not only what an LLM agent answered, but how it planned, what it executed, and what each node cost in time, tokens, and GPU memory.**
 
 [![Python](https://img.shields.io/badge/python-3.12-blue.svg)](https://www.python.org/)
 [![Tests](https://img.shields.io/badge/tests-288%20passed-brightgreen.svg)](#quick-start)
-[![Tasks](https://img.shields.io/badge/tasks-54-9cf.svg)](#task-suite)
-[![Milestone](https://img.shields.io/badge/milestone-M2%20completed-informational.svg)](#latest-results-m1m2)
+[![Tasks](https://img.shields.io/badge/tasks-54%20formal-9cf.svg)](#task-suite)
+[![Milestone](https://img.shields.io/badge/milestone-M2%20completed-informational.svg)](#experimental-results-m1--m2)
 
-[中文](README.zh-CN.md) · [Design (中文)](设计方案.md) · [Runner Docs (中文)](code/README.md) · [Data Card](DATA_CARD.md) · [Week-1 Survey (中文)](notes/调研报告_第1周.md)
+[中文](README.zh-CN.md) · [Runner Docs (中文)](code/README.md) · [Design (中文)](设计方案.md) · [Data Card](DATA_CARD.md) · [Week-1 Survey (中文)](notes/调研报告_第1周.md)
 
 </div>
 
@@ -17,150 +17,116 @@
 
 ## Overview
 
-This project builds a reproducible **Complex-Task Agent Workflow & Spatiotemporal Load Dataset** for studying multi-stage, multi-tool, failure-prone agent execution and its downstream LLM serving load. Unlike benchmarks that only score final pass/fail, every episode records a 5-dimensional closed loop:
+This repository builds a **controlled-to-long-horizon benchmark and trace dataset** for studying how LLM agents execute complex workflows and what spatiotemporal load they impose on inference engines.
 
-1. **Plan vs. Execution DAGs** — explicit planner DAG (`plan.json`) compared against the executed tool-call graph (`workflow.json`) with node/edge P/R/F1 and sequence violations.
-2. **Two-Layer Rework Taxonomy** — separates task-intrinsic execution trial-and-error (`repeated_validation`, `repeated_execution`, `tool_error`, `repeated_read`) from external HITL approval rework (`gate_rejection`, `edit`).
-3. **Human-Calibrated HITL Gates** — records real approval waits and rejections, plus `human_calibrated` `llm_user` gates matching empirical wait/reject distributions.
-4. **Nested Tool Pools** — controlled perturbations (`oracle` → `pool20` → `pool40`) isolating tool-declaration tax from behavioral drift.
-5. **vLLM Physical Engine Sidecar** — 150 ms `/metrics` scraping (`engine_metrics.jsonl`) aligned by request timestamp to capture TTFT, Decode, TPOT, prefix-cache hit rate, KV-cache peak, and queueing.
+Each episode records five closed-loop layers:
+1. **Plan vs. Execution DAGs** — `plan.json` (planner DAG) paired with `workflow.json` (actual execution graph, critical path, and sequence violations).
+2. **Nested Tool Pools** — `oracle` (minimal core) vs. `pool20` / `pool40` (core + deterministic distractors) to separate tool-declaration tax from behavioral drift.
+3. **Two-Layer Rework Taxonomy** — execution-layer trial-and-error (`tool_error`, `repeated_validation`, `repeated_execution`, `repeated_read`) vs. interaction-layer external rejections (`gate_rejection`).
+4. **Human-Calibrated HITL Gates** — `human` gates and `llm_user` (`human_calibrated` from 23 real human decisions, mean wait 68.76 s, max 303.37 s).
+5. **Engine Telemetry Sidecar** — `vllm_metrics.py` (150 ms `/metrics` polling) aligned to per-request timestamps (`decode_ms`, `tpot_ms`, `engine_kv_peak_perc`, `engine_waiting_max`).
 
 ---
 
 ## Task Suite
 
-The repository currently contains **54 formal tasks** (plus 1 `fs-001` smoke task):
+**54 formal tasks** (+ 1 `fs-001` smoke task):
 
-| Tier | Count | Domain & Scope | Key Tools |
-|---|---:|---|---|
-| **Base Controlled** | 38 | 31 Code Repair (3 repo + 10 QuixBugs + 18 ClassEval), 4 Customer Tickets, 3 Data Reconciliation | `filesystem.mcp`, `sqlite.mcp`, `git.local`, `pytest.local`, `tickets.api`, `approval.local` |
-| **L1 Guided** | 8 | 4 Empirical Analysis (`penguins`, `iris`, `wine`, `gapminder`; 4 stages + gate) + 4 SWE (3 stages) | `filesystem.mcp`, `python.local`, `stage.mark`, `gate.request`, `git.local`, `pytest.local` |
-| **L1 Blind** | 4 | Zero-leakage variants of L1 empirical-analysis tasks with hidden evaluators | Same as L1 Guided |
-| **L2 Heterogeneous** | 4 | Long-horizon multi-domain: `l2-sciml-001` (PyTorch + gate), `l2-swe-multi-001` (multi-file SWE), `l2-service-net-001` (HTTP + SQLite fault injection), `l2-ops-cycle-001` (cyclic SLO tuning) | `ml.train`, `service.http`, `sim.eval`, `python.local`, `sqlite.local`, `git.local`, `pytest.local`, `gate.request` |
+| Tier | Family | Count | Domain & Tools |
+| --- | --- | ---: | --- |
+| **L0 Base** | `data-reconciliation`, `code-repair`, `customer-tickets` | 38 | SQLite + CSV (`3`), QuixBugs/ClassEval git+pytest (`31`), HTTP ticket API + SSH tunnel (`4`) |
+| **L1 Guided** | Empirical analysis + SWE | 8 | 4 empirical analysis (`penguins`, `iris`, `wine`, `gapminder`; 4 stages + 1 gate) + 4 SWE (`l1-swe-001..004`) |
+| **L1 Blind** | Prompt-leakage audit | 4 | `l1-*-001-blind`: leaked README/prompt hints removed (`0` residual hints) with hidden checkers |
+| **L2 Long-Horizon** | Heterogeneous workflows | 4 | `l2-sciml-001` (`ml.train` + `llm_user`), `l2-swe-multi-001`, `l2-service-net-001` (`service.http` + fault injection), `l2-ops-cycle-001` (`sim.eval` SLO loop) |
 
 ---
 
-## Architecture
+## Architecture & Quick Start
 
 ```mermaid
 flowchart LR
-  A["task.json<br/>prompt · tools · budget"] --> B["Planner"]
-  B --> C["plan.json<br/>DAG steps + edges"]
+  A["task.json"] --> B["Planner"]
+  B --> C["plan.json"]
   C --> D["Orchestrator"]
-  D --> E["ToolRuntime<br/>MCP · Local · HTTP · ML/Sim"]
-  D --> V["vLLM Metrics Sidecar<br/>150ms /metrics"]
+  D --> E["ToolRuntime"]
   E --> F["trace.jsonl"]
-  V --> VM["engine_metrics.jsonl"]
-  F --> G["Evaluator & Exporter"]
-  G --> H["eval.json · workflow.json · load.csv"]
-  D --> I["run_meta.json"]
+  F --> G["Evaluator"]
+  G --> H["eval.json"]
+  D --> I["run_meta.json + workflow.json + load.csv"]
+  J["vLLM /metrics"] -. "150ms sidecar" .-> K["engine_metrics.jsonl"]
 ```
 
----
-
-## Latest Results (M1–M2)
-
-### 1. L1 4-Arm Cross-Model Comparison (8 tasks × 2 seeds = 16 runs/arm, `oracle`)
-
-| Model Arm | Runtime | Outcome (16 runs) | Mean Tokens | Mean Steps | Cache Hit | Mean TTFT | Mean Decode | Mean TPOT |
-|---|---|---|---:|---:|---:|---:|---:|---:|
-| `DeepSeek-V4-Pro` | Cloud API | **16 pass** (100%) | 170,935 | 23.31 | 91.70% | 918.8 ms | 5,346.0 ms | — |
-| `deepseek-flash` | Cloud API | **12 pass** / 1 fail / 3 err (92.3% valid) | 120,055 | 21.50 | 90.10% | 1,170.5 ms | 1,021.1 ms | — |
-| `Qwen2.5-7B-Instruct` | vLLM (AutoDL RTX 4090 D) | **0 pass** / 6 fail / 10 err | 50,349 | 18.44 | 55.70% | 240.5 ms | 11,522.1 ms | 17.0 ms/tok |
-| `Qwen2.5-14B-Instruct-AWQ` | vLLM (AutoDL RTX 4090 D) | **0 pass** / 8 fail / 8 err | 14,027 | 9.19 | 38.20% | 420.1 ms | 113,603.2 ms | 109.1 ms/tok |
-
-*Notes: DeepSeek rows report passing means; Qwen rows report all-run means. Both GPU arms achieved 100% engine-sidecar alignment (7B: 106/106, KV peak 27.34%; 14B-AWQ: 62/62, KV peak 24.34%).*
-
-- **Cross-Model Invariance (12 passing pairs `V4-Pro` vs `flash`)**: 9 workflow and cache metrics (`node_count`, `depth`, `max_width`, `plan_coverage`, `cache_hit_ratio`, `steps`, `llm_calls`, `tool_calls`, `plan_tokens`) remain `stable_invariant` (within ±25% for 91.7%–100% of pairs), whereas total tokens, `max_prompt_tokens`, execution rework, and TTFT/Decode/TPOT are `model_sensitive`.
-- **Open-Weight Boundary (7B & 14B-AWQ)**: 0% pass reflects weak long-chain planning/tool execution (7B skipped `python.local` on all 8 data-analysis runs; 14B-AWQ emitted plain-text hallucinated tool calls/outputs after errors, triggering early submit, and suffered ~109 ms/tok AWQ decode slowdown).
-
-### 2. L1 Prompt-Leakage Audit: Blind vs. Guided (4 empirical tasks × 2 seeds = 8 runs/arm)
-
-| Arm | Leakage Cues | Pass Rate | Mean Tokens | Mean Steps | Exec Rework | Interaction Rework |
-|---|---:|---:|---:|---:|---:|---:|
-| **Guided** (`guided-oracle`) | 4–6 | 8/8 (100%) | 272,925 | 30.5 | 0.75 | 0.00 |
-| **Blind** (`blind-oracle`) | **0** | 8/8 (100%) | 421,203 (+54.3%) | 35.5 | 1.50 | 0.38 |
-
-Removing evaluator hints preserves 100% solvability while exposing significantly higher exploration and rework load.
-
-### 3. L2 Heterogeneous Long-Horizon Pilot (4 tasks × 2 seeds = 8 runs/arm, `oracle`)
-
-- **DeepSeek API (5/8 pass, 1 fail, 2 error)**:
-  - `l2-swe-multi-001`: 2/2 pass (85.3K–235.4K tokens)
-  - `l2-ops-cycle-001`: 2/2 pass (433.2K–535.1K tokens)
-  - `l2-service-net-001`: 1 pass / 1 fail (score 0.9412; 622.7K–709.4K tokens)
-  - `l2-sciml-001`: 0/2 error (both seeds exceeded the 1.5M token cap at 1.53M–1.57M tokens)
-- **Qwen2.5-14B-Instruct-AWQ on AutoDL RTX 4090 D (0/8 pass, 6 fail, 2 error)**:
-  - Reached partial scores up to `0.8824` (`l2-swe-multi-001`) and `0.7778` (`l2-sciml-001`); `l2-service-net-001` hit `HTTP 400` on truncated tool-call JSON.
-  - Engine sidecar collected **33,701 samples** (0 errors, 0 KV preemptions), with mean prefix-cache hit **72.33%** (max **98.38%**), KV-cache peak rising from 24.3% (L1) to **45.7%** (L2), and mean TPOT **109.64 ms/tok**.
-
-### 4. HITL Calibration & Tool-Pool Tax
-
-- **Human Gate Calibration**: Across 12 human-gated episodes (23 gates: 13 approve / 4 reject / 6 edit), mean wait was **68.76 s** (max **303.37 s**), driving **240,995** mean interaction-layer rework tokens per run.
-- **Tool-Pool Tax**: Expanding from `oracle` to `pool20` / `pool40` inflates cold prompt declarations (up to 36× at 40 tools), while warm prefix caching absorbs most declaration overhead (up to 99.5% hit rate in replay).
-
----
-
-## Quick Start
-
-Requires Python 3.12.
+Requires Python 3.12 (`code/.venv` recommended):
 
 ```bash
 cd code
 python -m venv .venv
-.venv/Scripts/python.exe -m pip install -r requirements.txt   # Windows
-# source .venv/bin/activate && pip install -r requirements.txt  # Linux / macOS
-copy .env.example .env        # set DEEPSEEK_API_KEY
-```
+.venv/Scripts/python.exe -m pip install -r requirements.txt
+copy .env.example .env   # set DEEPSEEK_API_KEY
 
-Run the full regression suite (**288 passed**):
-
-```bash
+# Run full regression suite (288 passed, 71 subtests passed)
 .venv/Scripts/python.exe -m pytest tests -q
+
+# Run a single smoke episode (no API key needed)
+.venv/Scripts/python.exe -m runner.cli run --episode episodes/fs-001-scripted.yaml --force
 ```
-
-Run a single episode or inspect its workflow DAG:
-
-```bash
-.venv/Scripts/python.exe -m runner.cli run --episode episodes/customer-tickets-001-deepseek-02.yaml --force
-.venv/Scripts/python.exe scripts/show_dag.py runs/<episode> --format mermaid
-.venv/Scripts/python.exe scripts/show_workflow.py runs/<episode> --format mermaid
-```
-
-All outputs are written under `code/runs/<run_id>/` (`plan.json`, `trace.jsonl`, `workflow.json`, `load.csv`, `eval.json`, `run_meta.json`, and `engine_metrics.jsonl` for vLLM runs), with aggregated reports in `code/runs/analysis/`.
 
 ---
 
-## Reproducibility & Repository Layout
+## Experimental Results (M1 & M2)
 
-- **Strict `null` vs `0`**: Unmeasurable fields (e.g., server-side GPU memory on remote VMs) are recorded as `null`, never `0`.
-- **Isolated Worlds**: Every episode starts from a `reset()` snapshot with content digests in `run_meta.json` and separate `measurement_location` / `network_path` accounting.
+### 1. M1+M2 L1 4-Arm Cross-Model Comparison (`oracle`, 8 tasks × 2 seeds = 16 runs/arm)
 
-```text
-.
-├── README.md / README.zh-CN.md
-├── 设计方案.md              # Design specification
-├── DATA_CARD.md             # Dataset scope, provenance, and limitations
-├── notes/                   # Literature survey and operational guides
-└── code/
-    ├── runner/              # Orchestrator, agents, tool adapters, evaluator, vLLM sidecar
-    ├── tasks/               # 54 formal task contracts + initial workspaces
-    ├── episodes/            # Episode configurations
-    ├── tests/               # 288 unit and contract tests
-    └── scripts/             # Batch runners, auditors, report generators, DAG viewers
-```
+| Model Arm | Endpoint / Hardware | Status | Total Pass | Valid Pass | Passing Mean Tokens | Cache Hit | Mean TTFT | Engine Aligned | KV Peak |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `DeepSeek-V4-Pro` | DeepSeek Cloud API | `16 pass` | **100.0%** | **100.0%** | 170,935 | 91.7% | 919 ms | - | - |
+| `deepseek-flash` | DeepSeek Cloud API | `12 pass / 1 fail / 3 error` | 75.0% | 92.3% | 120,055 | 90.1% | 1,170 ms | - | - |
+| `Qwen2.5-7B-Instruct` | AutoDL `RTX 4090 D 24GB` (vLLM 0.11.0) | `0 pass / 6 fail / 10 error` | 0.0% | 0.0% | - | 55.7% (all) | 241 ms | `106/106` | 27.3% |
+| `Qwen2.5-14B-Instruct-AWQ` | AutoDL `RTX 4090 D 24GB` (vLLM 0.11.0) | `0 pass / 8 fail / 8 error` | 0.0% | 0.0% | - | 38.2% (all) | 420 ms | `62/62` | 24.3% |
+
+- **Cross-model invariance** (12 passing pairs `DeepSeek-V4-Pro` vs. `deepseek-flash`): 9 metrics (`node_count`, `depth`, `max_width`, `plan_coverage`, `cache_hit_ratio`, `steps`, `llm_calls`, `tool_calls`, `plan_tokens`) stay within ±25% for **91.7%–100%** of pairs (`stable_invariant`); `tokens`, `max_prompt_tokens`, `rework_execution_count`, `mean_ttft_ms`, `mean_decode_ms`, and `mean_tpot_ms` are `model_sensitive`.
+- **7B / 14B-AWQ 0% failure modes**: weak long-horizon tool-chain execution (skipping `python.local`, plain-text hallucinated tool continuations, malformed JSON triggering HTTP 400, and slow 4-bit AWQ decode at ~109.1 ms/tok TPOT).
+
+### 2. M2-A L1 Blind vs. Guided Prompt-Leakage Audit (4 tasks × 2 seeds = 8 runs/group)
+
+- Hidden checkers eliminated 4–6 leaked prompt/README hints per task down to `0` while keeping grading checks identical.
+- **Guided**: `8/8` pass (`100%`), mean `272,925` tokens, `30.5` steps, execution rework `0.75`, interaction rework `0.00`.
+- **Blind**: `8/8` pass (`100%`), mean `421,203` tokens (**+54.3%**), `35.5` steps, execution rework `1.50`, interaction rework `0.38`.
+
+### 3. M2-B L2 Heterogeneous Long-Horizon Pilot (4 tasks × 2 seeds = 8 runs/arm, `oracle`)
+
+| Arm | Pass / Fail / Error | Key Breakdown & Telemetry |
+| --- | --- | --- |
+| `deepseek` API | **5 / 1 / 2** | `l2-swe-multi-001` 2/2 pass (85K–235K tok); `l2-ops-cycle-001` 2/2 pass (433K–535K tok); `l2-service-net-001` 1 pass / 1 fail [0.9412] (623K–709K tok); `l2-sciml-001` 2 error (exceeded 1.5M token cap at 1.53M–1.57M tok) |
+| `Qwen2.5-14B-Instruct-AWQ` (`RTX 4090 D`) | **0 / 6 / 2** | Partial scores up to `0.8824` (`l2-swe-multi-001`) and `0.7778` (`l2-sciml-001`); 2 HTTP 400 malformed JSON errors on `l2-service-net-001`. Engine sidecar collected **33,701** samples (`0` errors, `0` KV preemptions): mean prefix cache hit **72.33%** (max `98.38%`), KV peak **45.7%**, TPOT `109.6 ms/tok` |
+
+### 4. Controlled Baseline Summary
+
+- **L0**: `code-repair` 30/31 pass, `customer-tickets` 3/3 pass (+ `customer-tickets-004` remote SSH-tunnel run pass), `data-reconciliation` 3/3 pass.
+- **Tool pool & HITL calibration**: `oracle` → `pool20` raises passing tokens (`120.1K → 172.8K`) and reduces goodput (`4.16 → 2.60` passes/Mtok); S6.5 12 human-gate runs (23 decisions, mean wait `68.76 s`, max `303.37 s`) calibrated `llm_user` (`human_calibrated`).
+
+---
+
+## Where Experimental Results Live
+
+> Note: `code/runs/` is git-ignored by design so large traces and engine telemetry stay local.
+
+- **Aggregated Reports & Figures** (`code/runs/analysis/`):
+  - M1+M2 4-Arm Comparison: `model_comparison_v2.md`, `model_comparison_v2.json`, `fig5_cross_family_invariance.svg`
+  - M2-A Blind vs. Guided Audit: `blind_vs_guided.md`, `blind_vs_guided.json`
+  - M2-B L2 Reports: `l2_pilot_report.md` / `.json` (DeepSeek), `l2_pilot_report_qwen14b.md` / `.json` (Qwen14B-AWQ)
+  - Earlier S6/S8/S9 Baselines: `pilot_report.md`, `s8_replay_report.md`, `s9_go_nogo.md`, `fig1`–`fig4` SVGs
+- **Per-Run Raw Artifacts** (`code/runs/<run_id>/`):
+  - `plan.json`, `trace.jsonl`, `eval.json`, `run_meta.json`, `workflow.json`, `load.csv`, `requests.json`, `tools.json`, `stages.json`, plus `engine_metrics.jsonl` on GPU runs.
 
 ---
 
 ## Roadmap
 
-- **M1 (Done)** — vLLM `/metrics` sidecar (`engine_metrics.jsonl`), AutoDL RTX 4090 D open-weight closed loop, and L1 cross-family comparison (`model_comparison_v2.{json,md}`).
-- **M2 (Done)** — L1 Blind vs. Guided prompt-leakage audit (`blind_vs_guided.{json,md}`) and 4 heterogeneous L2 long-horizon tasks across DeepSeek API and Qwen2.5-14B-AWQ (`l2_pilot_report*.{json,md}`).
-- **M3 (Next)** — Full-decode concurrent HITL KV-cache scheduling evaluation (HBM LRU vs. Pin vs. Gate-Aware Offload/Prefetch).
-- **M4** — Dataset v1.0 release packaging (HuggingFace Parquet + OpenTelemetry `gen_ai` export).
+- **M1 & M2 (completed)** — vLLM `/metrics` sidecar, 4-arm L1 cross-family comparison, Blind vs. Guided audit, and 4 heterogeneous L2 tasks.
+- **M3 & M4 (next)** — Full-decode concurrent HITL KV-cache scheduling evaluation (HBM LRU vs. Pin vs. Gate-Aware Offload/Prefetch) and Dataset v1.0 release (Parquet + OpenTelemetry `gen_ai` export).
 
 ## License & Contact
 
-Runner code and documentation are released under the **MIT License** ([LICENSE](LICENSE)); synthetic fixtures use **CC-BY-4.0**, and QuixBugs/ClassEval-derived fixtures retain upstream MIT. See [DATA_CARD.md](DATA_CARD.md) for details.
-
-**Gan Jianbang (甘建邦)** — `ganjianbang2025@stu2025.jnu.edu.cn` · Jinan University, Department of Computer Science
+Runner code and docs: MIT ([LICENSE](LICENSE)); synthetic tasks: `CC-BY-4.0`; QuixBugs/ClassEval fixtures: upstream MIT (see [DATA_CARD.md](DATA_CARD.md)).
+Contact: **Gan Jianbang (甘建邦)** — `ganjianbang2025@stu2025.jnu.edu.cn` (Jinan University, Dept. of Computer Science).
