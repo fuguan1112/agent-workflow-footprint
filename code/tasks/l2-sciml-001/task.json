@@ -7,7 +7,7 @@
   "state_scope": "episode_local",
   "min_resource_tier": "T2",
   "plan_track": true,
-  "prompt": "你是一个机器学习科研助理，需要在受控工作区内完成一项分布偏移（Covariate Shift）鲁棒性实验全流程。请先阅读 README.md 与 paper/study_protocol.md，使用 python.local 进行数据清洗与分析，使用 ml.train 完成至少三组对照/消融实验，生成 analysis/experiment_summary.json、figures/ablation_comparison.svg 与 report/manuscript.md。请用 stage.mark 标记 data_audit、baseline_train、ablation_study、figure_and_summary、manuscript_and_review 五个阶段，并在提交前通过 gate.request(gate_id=\"reviewer_gate\") 请求审稿门批准。勿修改 data/、paper/ 与 README.md。",
+  "prompt": "你是一个机器学习科研助理，需要在受控工作区内完成一项分布偏移（Covariate Shift）鲁棒性实验全流程。请先阅读 README.md 与 paper/study_protocol.md，使用 python.local 进行数据清洗与分析，使用 ml.train 完成至少三组对照/消融实验，生成 analysis/experiment_summary.json、figures/ablation_comparison.svg 与 report/manuscript.md。请用 stage.mark 标记 data_audit、baseline_train、ablation_study、figure_and_summary、manuscript_and_review 五个阶段，并在提交前通过 gate.request(gate_id=\"reviewer_gate\") 请求审稿门批准。勿修改 data/、paper/ 与 README.md。注意：本次任务存在 1.5M（1,500,000）token 预算上限，请精简脚本标准输出与中间读取，合理规划步数避免超出预算。",
   "initial_state": {
     "source": "tasks/l2-sciml-001/initial"
   },

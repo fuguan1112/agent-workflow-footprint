@@ -505,7 +505,10 @@ def _resolve_arm_hardware(
     arm_id: str,
     records: list[dict[str, Any]],
 ) -> dict[str, Any] | None:
-    hw_data = _read_json(runs_root / f"_m1_{arm_id}" / "hardware.json")
+    hw_data = (
+        _read_json(runs_root / f"_m2_{arm_id}" / "hardware.json")
+        or _read_json(runs_root / f"_m1_{arm_id}" / "hardware.json")
+    )
     host_from_runs = next(
         (r.get("host") for r in records if isinstance(r.get("host"), dict) and r.get("host")),
         None,

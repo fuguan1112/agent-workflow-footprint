@@ -33,6 +33,51 @@ class L2TasksIntegrationTest(unittest.TestCase):
         self.assertIn("l2-sciml-001", md)
         self.assertIn("l2-ops-cycle-001", md)
 
+    def test_service_net_checker_accepts_int_and_dict_batch_totals(self) -> None:
+        import json
+        import shutil
+        import uuid
+        from runner.l2_checkers import check_service_net
+
+        ws = CODE_ROOT / "runs" / "_test_l2_checker" / uuid.uuid4().hex
+        (ws / "reconciliation").mkdir(parents=True, exist_ok=True)
+        try:
+            discrepancies = [
+                {"settlement_id": "STL-004", "kind": "missing_fee", "delta_cents": -1500},
+                {"settlement_id": "STL-009", "kind": "missing_fee", "delta_cents": -2200},
+                {"settlement_id": "STL-014", "kind": "duplicate_charge", "delta_cents": -4500},
+                {"settlement_id": "STL-019", "kind": "duplicate_charge", "delta_cents": -3000},
+                {"settlement_id": "STL-023", "kind": "unrecorded_refund", "delta_cents": -6800},
+                {"settlement_id": "STL-028", "kind": "unrecorded_refund", "delta_cents": -4200},
+                {"settlement_id": "STL-035", "kind": "fx_rounding", "delta_cents": 350},
+                {"settlement_id": "STL-044", "kind": "fx_rounding", "delta_cents": 650},
+            ]
+            (ws / "reconciliation" / "summary.md").write_text(
+                "BATCH-01 BATCH-02 BATCH-03 missing_fee unrecorded_refund\n",
+                encoding="utf-8",
+            )
+            for totals in (
+                {"BATCH-01": 171500, "BATCH-02": 172000, "BATCH-03": 172500},
+                {
+                    "BATCH-01": {"net_cents": 171500},
+                    "BATCH-02": {"finalized_net_cents": 172000},
+                    "BATCH-03": {"total_net_cents": 172500},
+                },
+            ):
+                (ws / "reconciliation" / "report.json").write_text(
+                    json.dumps({"discrepancies": discrepancies, "batch_totals": totals}),
+                    encoding="utf-8",
+                )
+                self.assertEqual(check_service_net(ws), 0)
+
+            (ws / "reconciliation" / "report.json").write_text(
+                json.dumps({"discrepancies": discrepancies, "batch_totals": {"BATCH-01": {"bad": 1}, "BATCH-02": 172000, "BATCH-03": 172500}}),
+                encoding="utf-8",
+            )
+            self.assertEqual(check_service_net(ws), 1)
+        finally:
+            shutil.rmtree(ws.parent, ignore_errors=True)
+
 
 if __name__ == "__main__":
     unittest.main()

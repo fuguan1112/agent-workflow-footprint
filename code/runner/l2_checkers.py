@@ -25,6 +25,33 @@ def _load_json(path: Path) -> Any:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+def _extract_batch_total(value: Any) -> int | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return int(value)
+    if isinstance(value, str):
+        try:
+            return int(float(value.strip()))
+        except ValueError:
+            return None
+    if isinstance(value, dict):
+        for key in (
+            "net_cents",
+            "finalized_net_cents",
+            "total_net_cents",
+            "expected_net_cents",
+            "settled_net_cents",
+            "total",
+        ):
+            if key in value and not isinstance(value[key], bool):
+                try:
+                    return int(value[key])
+                except (TypeError, ValueError):
+                    return None
+    return None
+
+
 def check_sciml(ws: Path) -> int:
     runs_log = ws / ".ml_train_runs.json"
     if not runs_log.is_file():
@@ -191,8 +218,16 @@ def check_service_net(ws: Path) -> int:
 
     batches = report.get("batch_totals")
     expected_batches = {"BATCH-01": 171500, "BATCH-02": 172000, "BATCH-03": 172500}
-    if not isinstance(batches, dict) or {k: int(v) for k, v in batches.items()} != expected_batches:
+    if not isinstance(batches, dict):
         return _fail(f"batch_totals mismatch: got={batches}, expected={expected_batches}")
+    parsed_batches: dict[str, int] = {}
+    for k, v in batches.items():
+        val = _extract_batch_total(v)
+        if val is None:
+            return _fail(f"batch_totals entry {k!r} is not parseable: {v!r}")
+        parsed_batches[k] = val
+    if parsed_batches != expected_batches:
+        return _fail(f"batch_totals mismatch: got={parsed_batches}, expected={expected_batches}")
 
     summary_md = ws / "reconciliation" / "summary.md"
     if not summary_md.is_file():

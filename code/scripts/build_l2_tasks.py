@@ -148,6 +148,7 @@ def _build_sciml(tasks_root: Path) -> dict[str, Any]:
             "figures/ablation_comparison.svg 与 report/manuscript.md。"
             "请用 stage.mark 标记 data_audit、baseline_train、ablation_study、figure_and_summary、manuscript_and_review 五个阶段，"
             "并在提交前通过 gate.request(gate_id=\"reviewer_gate\") 请求审稿门批准。勿修改 data/、paper/ 与 README.md。"
+            "注意：本次任务存在 1.5M（1,500,000）token 预算上限，请精简脚本标准输出与中间读取，合理规划步数避免超出预算。"
         ),
         "initial_state": {"source": f"tasks/{task_id}/initial"},
         "tools": ["filesystem.mcp", "python.local", "ml.train", "stage.mark", "gate.request"],
