@@ -123,7 +123,8 @@ copy .env.example .env   # 填写 DEEPSEEK_API_KEY
 ## 后续路线
 
 - **M1 & M2（已完成）**：vLLM `/metrics` 侧车闭环、L1 四臂跨家族对比、Blind vs Guided 审计与 4 道 L2 异构长程任务实测。
-- **M3 & M4（下一步）**：基于已采集轨迹在 vLLM 上开展多并发 HITL KV-Cache 卸载/预取调度实验（LRU vs Pin vs Gate-Aware）与数据集 v1.0 封装发布（Parquet + OpenTelemetry `gen_ai`）。
+- **M3（下一步：跨家族补充与规模冻结）**：通过云端 API 补充 **2 个非 DeepSeek 模型家族**（`待定`）完成 L1/L2 跨家族“计划-执行偏离”验证；取消 `l2-sciml-001` 的 1.5M token 硬上限以采集自然重尾轨迹，同时将 L2 冻结在 4 道题规模。
+- **M4（发布与论文收口）**：基于现有 vLLM 遥测数据做轻量化引擎负载耦合实证（保持清晰的 Dataset/Benchmark 边界，不重做重型多并发调度器）+ 发布 Dataset v1.0（Parquet/JSONL + `DATA_CARD.md`）。
 
 ## 许可与联系
 

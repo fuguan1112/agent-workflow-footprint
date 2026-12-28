@@ -124,7 +124,8 @@ copy .env.example .env   # set DEEPSEEK_API_KEY
 ## Roadmap
 
 - **M1 & M2 (completed)** — vLLM `/metrics` sidecar, 4-arm L1 cross-family comparison, Blind vs. Guided audit, and 4 heterogeneous L2 tasks.
-- **M3 & M4 (next)** — Full-decode concurrent HITL KV-cache scheduling evaluation (HBM LRU vs. Pin vs. Gate-Aware Offload/Prefetch) and Dataset v1.0 release (Parquet + OpenTelemetry `gen_ai` export).
+- **M3 (next — Cross-Family & Scope Freeze)** — Add 2 non-DeepSeek model families via API (`TBD`) on L1/L2 for cross-family plan-vs-execution divergence validation; remove the 1.5M token cap on `l2-sciml-001` while freezing L2 at 4 tasks.
+- **M4 (Release & Paper)** — Lightweight engine-load coupling case study (reusing existing vLLM telemetry, keeping a clean Dataset/Benchmark boundary without building a heavy concurrency scheduler) + Dataset v1.0 release (Parquet/JSONL + `DATA_CARD.md`).
 
 ## License & Contact
 
