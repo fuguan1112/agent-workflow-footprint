@@ -1,0 +1,58 @@
+{
+  "episode_id": "l2-service-net-001-qwen36flash-s1-oracle",
+  "task": "tasks/l2-service-net-001/task.json",
+  "agent": {
+    "kind": "openai",
+    "model": "qwen3.6-flash",
+    "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+    "api_key_env": "QWEN_API_KEY",
+    "temperature": 0.2,
+    "max_tokens": 8192,
+    "stream": true,
+    "extra_body": {
+      "thinking_budget": 8192
+    }
+  },
+  "planner": {
+    "enabled": true,
+    "provider": "qwen",
+    "model": "qwen3.6-flash",
+    "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+    "api_key_env": "QWEN_API_KEY",
+    "temperature": 0.2,
+    "max_tokens": 8192,
+    "timeout_s": 120,
+    "stream": true,
+    "extra_body": {
+      "enable_thinking": false
+    }
+  },
+  "tool_profile": "oracle",
+  "gate_mode": "llm_user",
+  "gate_policy_id": "human_calibrated",
+  "limits": {
+    "max_steps": 100,
+    "max_tool_calls": 160,
+    "max_tokens": 1500000
+  },
+  "sampling": {
+    "hz": 50
+  },
+  "tools": [
+    "filesystem.mcp",
+    "sqlite.local",
+    "service.http",
+    "python.local",
+    "stage.mark",
+    "gate.request"
+  ],
+  "seed": 1,
+  "parallelism": 1,
+  "gate_llm": {
+    "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+    "model": "qwen3.6-flash",
+    "api_key_env": "QWEN_API_KEY",
+    "temperature": 0.2,
+    "max_tokens": 2048
+  }
+}

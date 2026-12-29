@@ -94,6 +94,13 @@ class L2TasksIntegrationTest(unittest.TestCase):
         self.assertEqual(ep["gate_llm"]["max_tokens"], 2048)
         self.assertEqual(ep["limits"]["max_tokens"], 0)
 
+    def test_l2_qwen35flash_episode_uses_thinking_guards(self) -> None:
+        ep = run_l2_pilot.build_l2_episode("l2-sciml-001", variant="qwen35flash", seed=0)
+        self.assertEqual(ep["agent"]["model"], "qwen3.5-flash")
+        self.assertEqual(ep["planner"]["extra_body"], {"enable_thinking": False})
+        self.assertEqual(ep["agent"]["extra_body"], {"thinking_budget": 8192})
+        self.assertEqual(ep["limits"]["max_tokens"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

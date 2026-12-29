@@ -132,6 +132,11 @@ class CompareModelsHelpersTest(unittest.TestCase):
         self.assertIn("<svg", svg)
 
     def test_build_qwen36flash_and_kimi32flash_episodes(self) -> None:
+        qwen35_ep = run_cmp.build_episode("l1-iris-001", "qwen35flash", seed=0)
+        self.assertEqual(qwen35_ep["agent"]["model"], "qwen3.5-flash")
+        self.assertEqual(qwen35_ep["planner"]["extra_body"], {"enable_thinking": False})
+        self.assertEqual(qwen35_ep["agent"]["extra_body"], {"thinking_budget": 8192})
+
         qwen_ep = run_cmp.build_episode("l1-iris-001", "qwen36flash", seed=0)
         self.assertEqual(qwen_ep["agent"]["model"], "qwen3.6-flash")
         self.assertEqual(qwen_ep["agent"]["temperature"], 0.2)

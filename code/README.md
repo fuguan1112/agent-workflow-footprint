@@ -13,7 +13,7 @@ python -m venv .venv
 copy .env.example .env   # 填写 DEEPSEEK_API_KEY
 ```
 
-运行全量回归测试（当前 **289 passed, 71 subtests passed**）：
+运行全量回归测试（当前 **295 passed, 71 subtests passed**）：
 
 ```powershell
 .venv\Scripts\python.exe -m pytest tests -q
@@ -41,9 +41,9 @@ copy .env.example .env   # 填写 DEEPSEEK_API_KEY
 ## 3. 主要实验脚本（M1 / M2）
 
 ```powershell
-# 1) L1 跨家族多模型对比（DeepSeek-V4-Pro / deepseek-flash / Qwen7B / Qwen14B）
-.venv\Scripts\python.exe scripts\run_model_comparison.py --variant v4pro --seeds 0 1 --force
-.venv\Scripts\python.exe scripts\compare_models.py   # 输出 runs/analysis/model_comparison_v2.{md,json} 与 fig5
+# 1) L1 跨家族多模型对比（DeepSeek / Qwen3.5-Flash / Kimi-K3.2-Flash / 本地 Qwen7B/14B）
+.venv\Scripts\python.exe scripts\run_model_comparison.py --variant qwen35flash --seed 0 --seed 1
+.venv\Scripts\python.exe scripts\compare_models.py --v3 --seeds 0 1   # 输出 model_comparison_v3.{md,json} 与 fig6
 
 # 2) L1 去提示泄露审计（Blind vs Guided）
 .venv\Scripts\python.exe scripts\blind_audit.py      # 输出 runs/analysis/blind_vs_guided.{md,json}
@@ -63,9 +63,9 @@ copy .env.example .env   # 填写 DEEPSEEK_API_KEY
 `code/runs/` 已由根目录 `.gitignore` 忽略，实验产物保存在本地：
 
 - **汇总报告与图表**（`code/runs/analysis/`）：
-  - `model_comparison_v2.md` / `.json`、`fig5_cross_family_invariance.svg`：M1+M2 四臂 L1 对比（V4-Pro 16/16 pass、flash 12/16 pass、Qwen7B 0/16 pass、Qwen14B-AWQ 0/16 pass）与 9 项跨模型不变量。
+  - `model_comparison_v3.md` / `.json`、`fig6_cross_family_invariance_v3.svg`：M3-A 六臂三家族 L1 对比（V4-Pro 16/16、Qwen3.5-Flash 15/16、Kimi-K3.2-Flash 15/16、flash 12/16、Qwen7B/14B-AWQ 0/16）与严格跨家族不变量（另含早期 `model_comparison_v2.*` 与 `fig5_*`）。
   - `blind_vs_guided.md` / `.json`：L1 Blind vs Guided 审计（均 8/8 pass，Blind 平均 token +54.3%）。
-  - `l2_pilot_report.md` / `.json`（DeepSeek **7/8 pass**，已移除 `l2-sciml-001` 1.5M token 硬上限）与 `l2_pilot_report_qwen14b.md` / `.json`（Qwen14B-AWQ 0/8 pass，33,701 条引擎样本，KV 峰值 45.7%）。
+  - `l2_pilot_report.md` / `.json`（DeepSeek **7/8 pass**）、`l2_pilot_report_kimi32flash.md` / `.json`（Kimi **4/8 pass**）、`l2_pilot_report_qwen35flash.md` / `.json`（Qwen3.5-Flash **2/8 pass**）与 `l2_pilot_report_qwen14b.md` / `.json`（Qwen14B-AWQ 0/8 pass，33,701 条引擎样本）。
   - 早期阶段基线：`pilot_report.md`、`s8_replay_report.md`、`s9_go_nogo.md`、`fig1`–`fig4`。
 - **单次运行目录**（`code/runs/<run_id>/`）：
   - `plan.json`、`trace.jsonl`、`eval.json`、`run_meta.json`、`workflow.json`、`load.csv`、`requests.json`、`tools.json`、`stages.json`，GPU 运行另含 `engine_metrics.jsonl`。
@@ -79,6 +79,6 @@ code/
   runner/      # 编排器、OpenAIAgent/Planner、工具运行时、vllm_metrics 侧车、工作流导出与判分
   tasks/       # 54 道正式任务 + fs-001 冒烟题（task.json 与初始工作区）
   episodes/    # 运行配置 yaml
-  tests/       # 单元测试与回归测试（289 passed）
+  tests/       # 单元测试与回归测试（295 passed）
   scripts/     # 验收、DAG/工作流查看、M1/M2 实验批处理与分析脚本
 ```
