@@ -5,9 +5,9 @@
 **Record not only what an LLM agent answered, but how it planned, what it executed, and what each node cost in time, tokens, and GPU memory.**
 
 [![Python](https://img.shields.io/badge/python-3.12-blue.svg)](https://www.python.org/)
-[![Tests](https://img.shields.io/badge/tests-288%20passed-brightgreen.svg)](#quick-start)
+[![Tests](https://img.shields.io/badge/tests-289%20passed-brightgreen.svg)](#quick-start)
 [![Tasks](https://img.shields.io/badge/tasks-54%20formal-9cf.svg)](#task-suite)
-[![Milestone](https://img.shields.io/badge/milestone-M2%20completed-informational.svg)](#experimental-results-m1--m2)
+[![Milestone](https://img.shields.io/badge/milestone-M3--A--1%20completed-informational.svg)](#experimental-results-m1--m3-a-1)
 
 [中文](README.zh-CN.md) · [Runner Docs (中文)](code/README.md) · [Design (中文)](设计方案.md) · [Data Card](DATA_CARD.md) · [Week-1 Survey (中文)](notes/调研报告_第1周.md)
 
@@ -64,7 +64,7 @@ python -m venv .venv
 .venv/Scripts/python.exe -m pip install -r requirements.txt
 copy .env.example .env   # set DEEPSEEK_API_KEY
 
-# Run full regression suite (288 passed, 71 subtests passed)
+# Run full regression suite (289 passed, 71 subtests passed)
 .venv/Scripts/python.exe -m pytest tests -q
 
 # Run a single smoke episode (no API key needed)
@@ -73,7 +73,7 @@ copy .env.example .env   # set DEEPSEEK_API_KEY
 
 ---
 
-## Experimental Results (M1 & M2)
+## Experimental Results (M1 – M3-A-1)
 
 ### 1. M1+M2 L1 4-Arm Cross-Model Comparison (`oracle`, 8 tasks × 2 seeds = 16 runs/arm)
 
@@ -93,11 +93,11 @@ copy .env.example .env   # set DEEPSEEK_API_KEY
 - **Guided**: `8/8` pass (`100%`), mean `272,925` tokens, `30.5` steps, execution rework `0.75`, interaction rework `0.00`.
 - **Blind**: `8/8` pass (`100%`), mean `421,203` tokens (**+54.3%**), `35.5` steps, execution rework `1.50`, interaction rework `0.38`.
 
-### 3. M2-B L2 Heterogeneous Long-Horizon Pilot (4 tasks × 2 seeds = 8 runs/arm, `oracle`)
+### 3. M2-B & M3-A-1 L2 Heterogeneous Long-Horizon Pilot (4 tasks × 2 seeds = 8 runs/arm, `oracle`)
 
 | Arm | Pass / Fail / Error | Key Breakdown & Telemetry |
 | --- | --- | --- |
-| `deepseek` API | **5 / 1 / 2** | `l2-swe-multi-001` 2/2 pass (85K–235K tok); `l2-ops-cycle-001` 2/2 pass (433K–535K tok); `l2-service-net-001` 1 pass / 1 fail [0.9412] (623K–709K tok); `l2-sciml-001` 2 error (exceeded 1.5M token cap at 1.53M–1.57M tok) |
+| `deepseek` API | **7 / 1 / 0** | `l2-sciml-001` 2/2 pass (2.34M–3.55M tok, 69–84 steps, after removing the 1.5M token hard cap); `l2-swe-multi-001` 2/2 pass (85K–235K tok); `l2-ops-cycle-001` 2/2 pass (433K–535K tok); `l2-service-net-001` 1 pass / 1 fail [0.9412] (623K–709K tok) |
 | `Qwen2.5-14B-Instruct-AWQ` (`RTX 4090 D`) | **0 / 6 / 2** | Partial scores up to `0.8824` (`l2-swe-multi-001`) and `0.7778` (`l2-sciml-001`); 2 HTTP 400 malformed JSON errors on `l2-service-net-001`. Engine sidecar collected **33,701** samples (`0` errors, `0` KV preemptions): mean prefix cache hit **72.33%** (max `98.38%`), KV peak **45.7%**, TPOT `109.6 ms/tok` |
 
 ### 4. Controlled Baseline Summary
@@ -123,8 +123,8 @@ copy .env.example .env   # set DEEPSEEK_API_KEY
 
 ## Roadmap
 
-- **M1 & M2 (completed)** — vLLM `/metrics` sidecar, 4-arm L1 cross-family comparison, Blind vs. Guided audit, and 4 heterogeneous L2 tasks.
-- **M3 (next — Cross-Family & Scope Freeze)** — Add 2 non-DeepSeek model families via API (`TBD`) on L1/L2 for cross-family plan-vs-execution divergence validation; remove the 1.5M token cap on `l2-sciml-001` while freezing L2 at 4 tasks.
+- **M1, M2 & M3-A-1 (completed)** — vLLM `/metrics` sidecar, 4-arm L1 cross-family comparison, Blind vs. Guided audit, and 4 frozen L2 tasks (with `l2-sciml-001` uncapped at **7/8** pass on DeepSeek).
+- **M3-A-2 (next — Cross-Family APIs)** — Add 2 non-DeepSeek strong model families via API (`TBD`) on L1/L2 for cross-family plan-vs-execution divergence validation.
 - **M4 (Release & Paper)** — Lightweight engine-load coupling case study (reusing existing vLLM telemetry, keeping a clean Dataset/Benchmark boundary without building a heavy concurrency scheduler) + Dataset v1.0 release (Parquet/JSONL + `DATA_CARD.md`).
 
 ## License & Contact

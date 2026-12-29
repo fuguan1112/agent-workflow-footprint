@@ -5,9 +5,9 @@
 **不只记录智能体答了什么，还记录它怎么计划、实际执行了什么，以及每个节点在时间、Token 与显存上花了多少资源。**
 
 [![Python](https://img.shields.io/badge/python-3.12-blue.svg)](https://www.python.org/)
-[![测试](https://img.shields.io/badge/tests-288%20passed-brightgreen.svg)](#快速开始)
+[![测试](https://img.shields.io/badge/tests-289%20passed-brightgreen.svg)](#快速开始)
 [![任务](https://img.shields.io/badge/tasks-54%20formal-9cf.svg)](#任务集概览)
-[![里程碑](https://img.shields.io/badge/milestone-M2%20completed-informational.svg)](#实验结果汇总m1--m2)
+[![里程碑](https://img.shields.io/badge/milestone-M3--A--1%20completed-informational.svg)](#实验结果汇总m1--m3-a-1)
 
 [English](README.md) · [运行器说明](code/README.md) · [设计方案](设计方案.md) · [数据卡](DATA_CARD.md) · [第 1 周调研报告](notes/调研报告_第1周.md)
 
@@ -63,7 +63,7 @@ python -m venv .venv
 .venv\Scripts\python.exe -m pip install -r requirements.txt
 copy .env.example .env   # 填写 DEEPSEEK_API_KEY
 
-# 运行全量单元测试（288 passed, 71 subtests passed）
+# 运行全量单元测试（289 passed, 71 subtests passed）
 .venv\Scripts\python.exe -m pytest tests -q
 
 # 运行单条冒烟任务（无需 API key）
@@ -72,7 +72,7 @@ copy .env.example .env   # 填写 DEEPSEEK_API_KEY
 
 ---
 
-## 实验结果汇总（M1 & M2）
+## 实验结果汇总（M1 – M3-A-1）
 
 ### 1. M1+M2 L1 四臂跨模型对比（`oracle`，8 题 × 2 seeds = 16 runs/臂）
 
@@ -92,11 +92,11 @@ copy .env.example .env   # 填写 DEEPSEEK_API_KEY
   - **Guided**：`8/8` 通过（`100%`），均值 `272,925` tokens，`30.5` 步，执行层返工 `0.75`，交互层返工 `0.00`。
   - **Blind**：`8/8` 通过（`100%`），均值 `421,203` tokens（**+54.3%**），`35.5` 步，执行层返工 `1.50`，交互层返工 `0.38`。
 
-### 3. M2-B L2 四道异构长程任务（4 题 × 2 seeds = 8 runs/臂，`oracle`）
+### 3. M2-B & M3-A-1 L2 四道异构长程任务（4 题 × 2 seeds = 8 runs/臂，`oracle`）
 
 | 模型臂 | Pass / Fail / Error | 逐题表现与遥测摘要 |
 | --- | --- | --- |
-| `deepseek` API | **5 / 1 / 2** | `l2-swe-multi-001` 2/2 pass（85K–235K tok）；`l2-ops-cycle-001` 2/2 pass（433K–535K tok）；`l2-service-net-001` 1 pass / 1 fail [0.9412]（623K–709K tok）；`l2-sciml-001` 2 error（均在 1.53M–1.57M tok 触发 1.5M 硬预算上限） |
+| `deepseek` API | **7 / 1 / 0** | `l2-sciml-001` 取消 1.5M 硬上限后 2/2 pass（2.34M–3.55M tok，69–84 步）；`l2-swe-multi-001` 2/2 pass（85K–235K tok）；`l2-ops-cycle-001` 2/2 pass（433K–535K tok）；`l2-service-net-001` 1 pass / 1 fail [0.9412]（623K–709K tok） |
 | `Qwen2.5-14B-Instruct-AWQ` (`RTX 4090 D`) | **0 / 6 / 2** | 阶段最高得分达 `0.8824`（SWE）与 `0.7778`（SciML），`l2-service-net-001` 两 seed 均因畸形 JSON 触发 HTTP 400；引擎侧车采集 **33,701** 条样本（0 报错、0 抢占），前缀缓存命中率均值 **72.33%**（最高 `98.38%`），KV 峰值 **45.7%**，TPOT `109.6 ms/tok` |
 
 ### 4. 受控底座与校准摘要
@@ -122,8 +122,8 @@ copy .env.example .env   # 填写 DEEPSEEK_API_KEY
 
 ## 后续路线
 
-- **M1 & M2（已完成）**：vLLM `/metrics` 侧车闭环、L1 四臂跨家族对比、Blind vs Guided 审计与 4 道 L2 异构长程任务实测。
-- **M3（下一步：跨家族补充与规模冻结）**：通过云端 API 补充 **2 个非 DeepSeek 模型家族**（`待定`）完成 L1/L2 跨家族“计划-执行偏离”验证；取消 `l2-sciml-001` 的 1.5M token 硬上限以采集自然重尾轨迹，同时将 L2 冻结在 4 道题规模。
+- **M1、M2 与 M3-A-1（已完成）**：vLLM `/metrics` 侧车闭环、L1 四臂跨家族对比、Blind vs Guided 审计，以及 4 道冻结规模的 L2 异构长程任务（取消 `l2-sciml-001` 1.5M 截断后 DeepSeek **7/8** 通过）。
+- **M3-A-2（下一步：跨家族 API 对照）**：通过云端 API 补充 **2 个非 DeepSeek 强模型家族**（`待定`），完成 L1/L2 跨家族“计划-执行偏离”验证。
 - **M4（发布与论文收口）**：基于现有 vLLM 遥测数据做轻量化引擎负载耦合实证（保持清晰的 Dataset/Benchmark 边界，不重做重型多并发调度器）+ 发布 Dataset v1.0（Parquet/JSONL + `DATA_CARD.md`）。
 
 ## 许可与联系

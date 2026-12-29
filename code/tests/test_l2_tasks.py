@@ -78,6 +78,14 @@ class L2TasksIntegrationTest(unittest.TestCase):
         finally:
             shutil.rmtree(ws.parent, ignore_errors=True)
 
+    def test_l2_sciml_has_no_token_hard_cap(self) -> None:
+        import json
+
+        task = json.loads((CODE_ROOT / "tasks" / "l2-sciml-001" / "task.json").read_text(encoding="utf-8"))
+        self.assertEqual(task["budget"]["max_tokens"], 0)
+        self.assertGreaterEqual(task["budget"]["max_steps"], 100)
+        self.assertNotIn("1,500,000", task["prompt"])
+
 
 if __name__ == "__main__":
     unittest.main()
