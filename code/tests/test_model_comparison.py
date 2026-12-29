@@ -131,6 +131,31 @@ class CompareModelsHelpersTest(unittest.TestCase):
         svg = cmp.render_multi_svg(data)
         self.assertIn("<svg", svg)
 
+    def test_build_qwen36flash_and_kimi32flash_episodes(self) -> None:
+        qwen_ep = run_cmp.build_episode("l1-iris-001", "qwen36flash", seed=0)
+        self.assertEqual(qwen_ep["agent"]["model"], "qwen3.6-flash")
+        self.assertEqual(qwen_ep["agent"]["temperature"], 0.2)
+        self.assertEqual(qwen_ep["agent"]["api_key_env"], "QWEN_API_KEY")
+        self.assertIn("dashscope.aliyuncs.com", qwen_ep["agent"]["base_url"])
+        self.assertEqual(qwen_ep["planner"]["model"], "qwen3.6-flash")
+
+        kimi_ep = run_cmp.build_episode("l1-iris-001", "kimi32flash", seed=0)
+        self.assertEqual(kimi_ep["agent"]["model"], "kimi-k3.2-flash")
+        self.assertEqual(kimi_ep["agent"]["temperature"], 1.0)
+        self.assertEqual(kimi_ep["planner"]["temperature"], 1.0)
+        self.assertEqual(kimi_ep["agent"]["api_key_env"], "KIMI_API_KEY")
+        self.assertIn("api.moonshot.cn", kimi_ep["agent"]["base_url"])
+
+    def test_multi_comparison_renders_provider_endpoints_and_cross_family(self) -> None:
+        tmp = CODE_ROOT / "runs" / "_model_cmp_tests" / "multi_v3"
+        shutil.rmtree(tmp, ignore_errors=True)
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        data = cmp.build_multi_comparison(tmp, variants=("qwen36flash", "kimi32flash"), seeds=(0,))
+        self.assertIn("stability_cross_family", data)
+        md = cmp.render_multi_markdown(data)
+        self.assertIn("Alibaba DashScope API", md)
+        self.assertIn("Moonshot Cloud API", md)
+
 
 if __name__ == "__main__":
     unittest.main()

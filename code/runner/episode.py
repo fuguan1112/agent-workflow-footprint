@@ -35,6 +35,8 @@ class Action:
     truncated: bool = False
     started_at_unix: float | None = None
     ended_at_unix: float | None = None
+    rate_limit_wait_ms: float = 0.0
+    rate_limit_retries: int = 0
 
 
 @dataclass

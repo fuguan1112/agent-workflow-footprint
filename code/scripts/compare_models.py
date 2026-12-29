@@ -133,6 +133,7 @@ def _request_metrics(requests: list[dict[str, Any]]) -> dict[str, Any]:
     prompt = [float(_num(r.get("prompt_tokens")) or 0) for r in requests]
     completion = [float(_num(r.get("completion_tokens")) or 0) for r in requests]
     cached = [float(_num(r.get("cached_tokens")) or 0) for r in requests]
+    cache_reported = any(_num(r.get("cached_tokens")) is not None for r in requests)
     ttft = [v for v in (_num(r.get("ttft_ms")) for r in requests) if v is not None]
     latency = [v for v in (_num(r.get("latency_ms")) for r in requests) if v is not None]
     decode = [v for v in (_num(r.get("decode_ms")) for r in requests) if v is not None]
@@ -149,8 +150,8 @@ def _request_metrics(requests: list[dict[str, Any]]) -> dict[str, Any]:
         "exec_request_count": sum(1 for r in requests if r.get("phase") != "plan"),
         "prompt_tokens_total": int(prompt_sum),
         "completion_tokens_total": int(sum(completion)),
-        "cached_tokens_total": int(cached_sum),
-        "cache_hit_ratio": round(cached_sum / prompt_sum, 4) if prompt_sum > 0 else None,
+        "cached_tokens_total": int(cached_sum) if cache_reported else None,
+        "cache_hit_ratio": round(cached_sum / prompt_sum, 4) if prompt_sum > 0 and cache_reported else None,
         "mean_prompt_tokens": _mean(prompt),
         "p95_prompt_tokens": _percentile(prompt, 0.95),
         "max_prompt_tokens": int(max(prompt)) if prompt else None,
@@ -630,9 +631,13 @@ def build_multi_comparison(
     }
 
     stability: dict[str, Any] = {}
+    stability_cross_family: dict[str, Any] = {}
+    non_deepseek_arms = [(arm_id, lbl, fam) for arm_id, lbl, fam in arm_specs[1:] if fam != "deepseek"]
     for key, label in MULTI_FEATURES:
         ratios: list[float] = []
         within_25 = 0
+        cross_ratios: list[float] = []
+        cross_within_25 = 0
         for cell in cells:
             base = cell["arms"].get("flash")
             if not base or base.get("status") != "pass":
@@ -640,7 +645,7 @@ def build_multi_comparison(
             b_val = _num(base.get(key))
             if b_val is None or b_val == 0:
                 continue
-            for arm_id, _, _ in arm_specs[1:]:
+            for arm_id, _, fam in arm_specs[1:]:
                 comp = cell["arms"].get(arm_id)
                 if not comp or comp.get("status") != "pass":
                     continue
@@ -651,6 +656,10 @@ def build_multi_comparison(
                 ratios.append(ratio)
                 if 0.75 <= ratio <= 1.25:
                     within_25 += 1
+                if fam != "deepseek":
+                    cross_ratios.append(ratio)
+                    if 0.75 <= ratio <= 1.25:
+                        cross_within_25 += 1
         frac = round(within_25 / len(ratios), 4) if ratios else None
         classification = "insufficient_data" if not ratios else ("stable_invariant" if (frac or 0.0) >= 0.75 else "model_sensitive")
         stability[key] = {
@@ -660,6 +669,16 @@ def build_multi_comparison(
             "within_25pct": within_25,
             "within_25pct_fraction": frac,
             "classification": classification,
+        }
+        c_frac = round(cross_within_25 / len(cross_ratios), 4) if cross_ratios else None
+        c_cls = "insufficient_data" if not cross_ratios else ("stable_invariant" if (c_frac or 0.0) >= 0.75 else "model_sensitive")
+        stability_cross_family[key] = {
+            "label": label,
+            "n_pairs": len(cross_ratios),
+            "median_ratio_vs_flash": _median(cross_ratios),
+            "within_25pct": cross_within_25,
+            "within_25pct_fraction": c_frac,
+            "classification": c_cls,
         }
 
     complete = all(arms[arm_id]["runs_present"] == expected_cells for arm_id, _, _ in arm_specs)
@@ -673,6 +692,7 @@ def build_multi_comparison(
         "complete": complete,
         "arms": arms,
         "stability": stability,
+        "stability_cross_family": stability_cross_family,
         "cells": cells,
     }
 
@@ -698,7 +718,7 @@ def render_multi_markdown(data: dict[str, Any]) -> str:
                 hw_parts.append(f"`{hw['host_id']}`")
             hw_str = " / ".join(hw_parts)
         else:
-            hw_str = "DeepSeek Cloud API"
+            hw_str = str((VARIANTS.get(arm_id) or {}).get("endpoint_label") or "DeepSeek Cloud API")
         aligned = f"{arm['engine_aligned_requests']}/{arm['total_requests']}" if arm["total_requests"] else "-"
         lines.append(
             "| %s | %s | %s | %s/%s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s |"
@@ -759,6 +779,19 @@ def render_multi_markdown(data: dict[str, Any]) -> str:
         st = data["stability"][key]
         frac_str = f"{st['within_25pct']}/{st['n_pairs']} ({_fmt((st['within_25pct_fraction'] or 0.0) * 100, 1)}%)" if st["n_pairs"] else "-"
         lines.append(f"| {label}（`{key}`） | {st['n_pairs']} | {_fmt(st['median_ratio_vs_flash'], 4)} | {frac_str} | `{st['classification']}` |")
+    cross = data.get("stability_cross_family") or {}
+    if any((cross.get(key) or {}).get("n_pairs", 0) > 0 for key, _ in MULTI_FEATURES):
+        lines.extend([
+            "",
+            "## 3. 严格跨家族特征稳定性（仅非 DeepSeek 家族相对 deepseek-flash）",
+            "",
+            "| 特征 | 配对样本数 | 比值中位数 | ±25% 内比例 | 分类 |",
+            "| --- | ---: | ---: | ---: | --- |",
+        ])
+        for key, label in MULTI_FEATURES:
+            st = cross[key]
+            frac_str = f"{st['within_25pct']}/{st['n_pairs']} ({_fmt((st['within_25pct_fraction'] or 0.0) * 100, 1)}%)" if st["n_pairs"] else "-"
+            lines.append(f"| {label}（`{key}`） | {st['n_pairs']} | {_fmt(st['median_ratio_vs_flash'], 4)} | {frac_str} | `{st['classification']}` |")
     lines.append("")
     return "\n".join(lines)
 
@@ -797,21 +830,26 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--runs-root", type=Path, default=RUNS_ROOT)
     parser.add_argument("--variant", choices=sorted(VARIANTS), default="v4pro")
     parser.add_argument("--v2", "--multi", dest="multi", action="store_true")
-    parser.add_argument("--variants", nargs="+", choices=sorted(VARIANTS), default=["v4pro", "qwen7b"])
+    parser.add_argument("--v3", action="store_true")
+    parser.add_argument("--variants", nargs="+", choices=sorted(VARIANTS), default=None)
     parser.add_argument("--seeds", nargs="+", type=int, default=[0, 1])
     parser.add_argument("--out-dir", type=Path, default=OUT_DIR)
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
     args.out_dir.mkdir(parents=True, exist_ok=True)
-    if args.multi:
+    if args.multi or args.v3:
+        selected_variants = args.variants or (
+            ["v4pro", "qwen7b", "qwen14b", "qwen36flash", "kimi32flash"]
+            if args.v3 else ["v4pro", "qwen7b"]
+        )
         data = build_multi_comparison(
             args.runs_root,
-            variants=tuple(args.variants),
+            variants=tuple(selected_variants),
             seeds=tuple(args.seeds),
         )
-        json_path = args.out_dir / "model_comparison_v2.json"
-        md_path = args.out_dir / "model_comparison_v2.md"
-        svg_path = args.out_dir / "fig5_cross_family_invariance.svg"
+        json_path = args.out_dir / ("model_comparison_v3.json" if args.v3 else "model_comparison_v2.json")
+        md_path = args.out_dir / ("model_comparison_v3.md" if args.v3 else "model_comparison_v2.md")
+        svg_path = args.out_dir / ("fig6_cross_family_invariance_v3.svg" if args.v3 else "fig5_cross_family_invariance.svg")
         json_path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         md_path.write_text(render_multi_markdown(data), encoding="utf-8")
         svg_path.write_text(render_multi_svg(data), encoding="utf-8")

@@ -57,6 +57,27 @@ def shrink_max_tokens_from_http_error(
     return available, err_text
 
 
+def rate_limit_delay(
+    exc: urllib.error.HTTPError,
+    rl_attempt: int,
+    *,
+    base_s: float = 5.0,
+    cap_s: float = 60.0,
+) -> float:
+    """Seconds to wait after an HTTP 429: honor Retry-After, else capped backoff."""
+    retry_after = None
+    try:
+        retry_after = exc.headers.get("Retry-After") if exc.headers else None
+    except Exception:
+        retry_after = None
+    if retry_after:
+        try:
+            return min(cap_s, max(1.0, float(retry_after)))
+        except ValueError:
+            pass
+    return min(cap_s, base_s * (2 ** rl_attempt))
+
+
 def safe_tool_name(name: str) -> str:
     """Map an internal tool name to the provider's function-name character set."""
     cleaned = _TOOL_NAME_SAFE.sub("_", str(name)).strip("_")
@@ -354,6 +375,9 @@ class OpenAIAgent:
         if self.seed is not None:
             body["seed"] = self.seed
             self.seed_sent = True
+        extra_body = self.cfg.get("extra_body")
+        if isinstance(extra_body, dict):
+            body.update(extra_body)
         body.update(extra)
         return body
 
@@ -394,7 +418,11 @@ class OpenAIAgent:
         shrunk = False
         if t0 is None:
             t0 = time.perf_counter()
-        for attempt in range(3):
+        rl_attempts = 0
+        rl_max = max(0, int(self.cfg.get("rate_limit_max_attempts", 12)))
+        attempt = -1
+        while attempt < 2:
+            attempt += 1
             request = urllib.request.Request(
                 url,
                 data=payload,
@@ -406,6 +434,11 @@ class OpenAIAgent:
                 break
             except urllib.error.HTTPError as exc:
                 # HTTPError must be caught before URLError (it is a subclass).
+                if exc.code == 429 and rl_attempts < rl_max:
+                    t0 = self._rate_limit_wait(exc, rl_attempts)
+                    rl_attempts += 1
+                    attempt -= 1
+                    continue
                 if exc.code == 400 and not shrunk:
                     new_max, _ = shrink_max_tokens_from_http_error(exc, active_body.get("max_tokens"))
                     if new_max is not None:
@@ -448,7 +481,11 @@ class OpenAIAgent:
         t0 = time.perf_counter()
         last_stream_exc: Exception | None = None
         shrunk = False
-        for attempt in range(max_attempts):
+        rl_attempts = 0
+        rl_max = max(0, int(self.cfg.get("rate_limit_max_attempts", 12)))
+        attempt = -1
+        while attempt < max_attempts - 1:
+            attempt += 1
             self.last_ttft_ms = None
             request = urllib.request.Request(
                 url,
@@ -463,6 +500,11 @@ class OpenAIAgent:
                 with urllib.request.urlopen(request, timeout=180) as response:
                     return self._read_stream(response, t0)
             except urllib.error.HTTPError as exc:
+                if exc.code == 429 and rl_attempts < rl_max:
+                    t0 = self._rate_limit_wait(exc, rl_attempts)
+                    rl_attempts += 1
+                    attempt -= 1
+                    continue
                 if exc.code == 400 and not shrunk:
                     new_max, _ = shrink_max_tokens_from_http_error(exc, active_body.get("max_tokens"))
                     if new_max is not None:
@@ -494,6 +536,24 @@ class OpenAIAgent:
                 return self._post_non_stream(fallback_body, key, t0=t0)
             raise last_stream_exc
         raise RuntimeError("stream failed without a response")  # pragma: no cover
+
+    def _rate_limit_wait(self, exc: urllib.error.HTTPError, rl_attempt: int) -> float:
+        """Sleep out a provider 429 and return a fresh t0.
+
+        The wait is recorded separately (rate_limit_wait_ms / rate_limit_retries)
+        and excluded from latency_ms/ttft_ms so throttling does not masquerade
+        as model or engine latency.
+        """
+        delay = rate_limit_delay(exc, rl_attempt)
+        time.sleep(delay)
+        if isinstance(self._request_meta, dict):
+            self._request_meta["rate_limit_wait_ms"] = round(
+                float(self._request_meta.get("rate_limit_wait_ms") or 0.0) + delay * 1000, 3
+            )
+            self._request_meta["rate_limit_retries"] = int(
+                self._request_meta.get("rate_limit_retries") or 0
+            ) + 1
+        return time.perf_counter()
 
     def _read_stream(self, response: Any, t0: float) -> tuple[dict[str, Any], float]:
         data, latency_ms, ttft_ms = read_sse_completion(response, t0)

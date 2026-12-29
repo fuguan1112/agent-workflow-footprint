@@ -86,6 +86,14 @@ class L2TasksIntegrationTest(unittest.TestCase):
         self.assertGreaterEqual(task["budget"]["max_steps"], 100)
         self.assertNotIn("1,500,000", task["prompt"])
 
+    def test_l2_kimi32flash_episode_uses_temperature_one_and_no_cap(self) -> None:
+        ep = run_l2_pilot.build_l2_episode("l2-sciml-001", variant="kimi32flash", seed=0)
+        self.assertEqual(ep["agent"]["temperature"], 1.0)
+        self.assertEqual(ep["planner"]["temperature"], 1.0)
+        self.assertEqual(ep["gate_llm"]["temperature"], 1.0)
+        self.assertEqual(ep["gate_llm"]["max_tokens"], 2048)
+        self.assertEqual(ep["limits"]["max_tokens"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

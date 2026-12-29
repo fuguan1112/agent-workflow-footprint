@@ -378,7 +378,8 @@ class AgentProtocolTest(unittest.TestCase):
             data, _ = agent._post({"model": "fake"})
         self.assertEqual(len(calls), 2)
         self.assertEqual(data["choices"][0]["message"]["content"], "ok")
-        sleeper.assert_called_once_with(0.5)
+        # 429 uses the provider-throttle backoff (Retry-After or 5s base), not the 0.5s transport backoff.
+        sleeper.assert_called_once_with(5.0)
 
     def test_post_gives_up_after_three_attempts(self):
         def always_429(request, timeout=None):

@@ -42,6 +42,32 @@ L2_VARIANTS: dict[str, dict[str, Any]] = {
         "engine_metrics": True,
         "host": {"id": "autodl-gpu", "location": "cloud_vm", "role": "measurement"},
     },
+    "qwen36flash": {
+        "agent_model": "qwen3.6-flash",
+        "planner_provider": "qwen",
+        "planner_model": "qwen3.6-flash",
+        "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        "api_key_env": "QWEN_API_KEY",
+        "temperature": 0.2,
+        "planner_extra_body": {"enable_thinking": False},
+        "agent_extra_body": {"thinking_budget": 8192},
+        "max_tokens": 8192,
+        "planner_max_tokens": 8192,
+        "gate_max_tokens": 2048,
+        "engine_metrics": False,
+    },
+    "kimi32flash": {
+        "agent_model": "kimi-k3.2-flash",
+        "planner_provider": "kimi",
+        "planner_model": "kimi-k3.2-flash",
+        "base_url": "https://api.moonshot.cn/v1",
+        "api_key_env": "KIMI_API_KEY",
+        "temperature": 1.0,
+        "max_tokens": 8192,
+        "planner_max_tokens": 8192,
+        "gate_max_tokens": 2048,
+        "engine_metrics": False,
+    },
 }
 
 
@@ -66,9 +92,10 @@ def build_l2_episode(
             "model": spec["agent_model"],
             "base_url": spec["base_url"],
             "api_key_env": spec["api_key_env"],
-            "temperature": 0.2,
+            "temperature": float(spec.get("temperature", 0.2)),
             "max_tokens": int(spec["max_tokens"]),
             "stream": True,
+            **({"extra_body": dict(spec["agent_extra_body"])} if spec.get("agent_extra_body") else {}),
         },
         "planner": {
             "enabled": True,
@@ -76,10 +103,11 @@ def build_l2_episode(
             "model": spec["planner_model"],
             "base_url": spec["base_url"],
             "api_key_env": spec["api_key_env"],
-            "temperature": 0.2,
+            "temperature": float(spec.get("temperature", 0.2)),
             "max_tokens": int(spec["planner_max_tokens"]),
             "timeout_s": 120,
             "stream": True,
+            **({"extra_body": dict(spec["planner_extra_body"])} if spec.get("planner_extra_body") else {}),
         },
         "tool_profile": profile,
         "gate_mode": "llm_user" if has_gate else "scripted_user",
@@ -99,8 +127,8 @@ def build_l2_episode(
             "base_url": spec["base_url"],
             "model": spec["agent_model"],
             "api_key_env": spec["api_key_env"],
-            "temperature": 0.2,
-            "max_tokens": 512,
+            "temperature": float(spec.get("temperature", 0.2)),
+            "max_tokens": int(spec.get("gate_max_tokens", 512)),
         }
     if spec.get("engine_metrics"):
         ep["engine_metrics"] = {"enabled": True, "interval_ms": 150}

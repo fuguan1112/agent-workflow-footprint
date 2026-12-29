@@ -363,6 +363,8 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
             cached = int(details.get("cached_tokens") or 0)
         elif usage_raw.get("prompt_cache_hit_tokens") is not None:
             cached = int(usage_raw.get("prompt_cache_hit_tokens") or 0)
+        elif usage_raw.get("cached_tokens") is not None:
+            cached = int(usage_raw.get("cached_tokens") or 0)
         cache_miss = None
         if usage_raw.get("prompt_cache_miss_tokens") is not None:
             cache_miss = int(usage_raw.get("prompt_cache_miss_tokens") or 0)
@@ -411,6 +413,8 @@ def run_episode(episode_path: str | Path, runs_dir: str | Path = ROOT / "runs", 
             "truncated": bool(getattr(action, "truncated", False)),
             "started_at_unix": getattr(action, "started_at_unix", None),
             "ended_at_unix": getattr(action, "ended_at_unix", None),
+            "rate_limit_wait_ms": float(getattr(action, "rate_limit_wait_ms", 0.0) or 0.0),
+            "rate_limit_retries": int(getattr(action, "rate_limit_retries", 0) or 0),
             "flops_est": None,
             "flops_method": None,
             "exec_mode": "provider_api",

@@ -491,13 +491,26 @@ class LLMUser:
             "temperature": self.temperature,
             "max_tokens": self.max_tokens,
         }
-        request = urllib.request.Request(
-            f"{self.base_url}/chat/completions",
-            data=json.dumps(body).encode("utf-8"),
-            headers={"Content-Type": "application/json", "Authorization": f"Bearer {key}"},
-        )
-        with urllib.request.urlopen(request, timeout=120) as response:
-            raw = response.read().decode("utf-8", errors="replace")
+        payload = json.dumps(body).encode("utf-8")
+        from .agent import rate_limit_delay
+
+        rl_attempts = 0
+        while True:
+            request = urllib.request.Request(
+                f"{self.base_url}/chat/completions",
+                data=payload,
+                headers={"Content-Type": "application/json", "Authorization": f"Bearer {key}"},
+            )
+            try:
+                with urllib.request.urlopen(request, timeout=120) as response:
+                    raw = response.read().decode("utf-8", errors="replace")
+                break
+            except urllib.error.HTTPError as exc:
+                if exc.code == 429 and rl_attempts < 12:
+                    time.sleep(rate_limit_delay(exc, rl_attempts))
+                    rl_attempts += 1
+                    continue
+                raise
         return json.loads(raw)
 
     def _artifact_previews(self, max_files: int = 6, max_chars: int = 1200) -> list[dict[str, Any]]:

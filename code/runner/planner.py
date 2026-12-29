@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
-from .agent import _strip_fence, read_sse_completion, shrink_max_tokens_from_http_error
+from .agent import _strip_fence, rate_limit_delay, read_sse_completion, shrink_max_tokens_from_http_error
 
 
 class PlannerError(RuntimeError):
@@ -270,6 +270,9 @@ class Planner:
             "temperature": self.temperature,
             "max_tokens": self.max_tokens,
         }
+        extra_body = self.cfg.get("extra_body")
+        if isinstance(extra_body, dict):
+            body.update(extra_body)
         stream = bool(self.cfg.get("stream"))
         if stream:
             body["stream"] = True
@@ -286,7 +289,11 @@ class Planner:
         self.last_started_at_unix = round(time.time(), 6)
         self.last_ended_at_unix = None
         t0 = time.perf_counter()
-        for attempt in range(max_attempts):
+        rl_attempts = 0
+        rl_max = max(0, int(self.cfg.get("rate_limit_max_attempts", 12)))
+        attempt = -1
+        while attempt < max_attempts - 1:
+            attempt += 1
             self.last_ttft_ms = None
             request = urllib.request.Request(
                 url,
@@ -303,6 +310,12 @@ class Planner:
                 last_stream_exc = None
                 break
             except urllib.error.HTTPError as exc:
+                if exc.code == 429 and rl_attempts < rl_max:
+                    time.sleep(rate_limit_delay(exc, rl_attempts))
+                    rl_attempts += 1
+                    attempt -= 1
+                    t0 = time.perf_counter()
+                    continue
                 if exc.code == 400 and not shrunk:
                     new_max, _ = shrink_max_tokens_from_http_error(exc, body.get("max_tokens"))
                     if new_max is not None:
