@@ -13,7 +13,7 @@ python -m venv .venv
 copy .env.example .env   # 填写 DEEPSEEK_API_KEY
 ```
 
-运行全量回归测试（当前 **295 passed, 71 subtests passed**）：
+运行全量回归测试（当前 **300 passed, 71 subtests passed**）：
 
 ```powershell
 .venv\Scripts\python.exe -m pytest tests -q
@@ -45,8 +45,14 @@ copy .env.example .env   # 填写 DEEPSEEK_API_KEY
 .venv\Scripts\python.exe scripts\run_model_comparison.py --variant qwen35flash --seed 0 --seed 1
 .venv\Scripts\python.exe scripts\compare_models.py --v3 --seeds 0 1   # 输出 model_comparison_v3.{md,json} 与 fig6
 
-# 2) L1 去提示泄露审计（Blind vs Guided）
-.venv\Scripts\python.exe scripts\blind_audit.py      # 输出 runs/analysis/blind_vs_guided.{md,json}
+# 2) L1 去提示泄露审计（单家族 / 跨家族 Blind vs Guided）
+.venv\Scripts\python.exe scripts\blind_audit.py --variant qwen35flash --run
+.venv\Scripts\python.exe scripts\blind_audit.py --report-all   # 输出 blind_vs_guided_cross_family.{md,json} 与 fig8
+
+# 3) M3-B 离线分析脚本（嵌套工具池 / 偏离全景矩阵 / 引擎负载与 HITL KV 耦合）
+.venv\Scripts\python.exe scripts\analyze_tool_pool.py
+.venv\Scripts\python.exe scripts\analyze_plan_divergence.py
+.venv\Scripts\python.exe scripts\analyze_engine_coupling.py
 
 # 3) L2 异构长程任务运行与报告（DeepSeek API / Qwen14B-AWQ）
 .venv\Scripts\python.exe scripts\run_l2_pilot.py --variant deepseek --seeds 0 1 --force
@@ -64,7 +70,10 @@ copy .env.example .env   # 填写 DEEPSEEK_API_KEY
 
 - **汇总报告与图表**（`code/runs/analysis/`）：
   - `model_comparison_v3.md` / `.json`、`fig6_cross_family_invariance_v3.svg`：M3-A 六臂三家族 L1 对比（V4-Pro 16/16、Qwen3.5-Flash 15/16、Kimi-K3.2-Flash 15/16、flash 12/16、Qwen7B/14B-AWQ 0/16）与严格跨家族不变量（另含早期 `model_comparison_v2.*` 与 `fig5_*`）。
-  - `blind_vs_guided.md` / `.json`：L1 Blind vs Guided 审计（均 8/8 pass，Blind 平均 token +54.3%）。
+  - `tool_pool_cross_family.md` / `.json`、`fig7_tool_pool_cross_family.svg`：三家族 `oracle ⊂ pool20 ⊂ pool40` 声明税 vs 行为漂移。
+  - `blind_vs_guided_cross_family.md` / `.json`、`fig8_blind_vs_guided_cross_family.svg`：三家族 Blind vs Guided 审计（另含早期 `blind_vs_guided.*`）。
+  - `plan_divergence_report.md` / `.json`、`fig9_plan_divergence_matrix.svg`：覆盖 238 条运行的跨层级 × 跨家族计划偏离矩阵。
+  - `engine_load_coupling.md` / `.json`、`fig10_engine_load_coupling.svg`、`fig11_hitl_kv_simulation.svg`：85,097 条 vLLM 遥测耦合与 HITL KV 保留策略对比。
   - `l2_pilot_report.md` / `.json`（DeepSeek **7/8 pass**）、`l2_pilot_report_kimi32flash.md` / `.json`（Kimi **4/8 pass**）、`l2_pilot_report_qwen35flash.md` / `.json`（Qwen3.5-Flash **2/8 pass**）与 `l2_pilot_report_qwen14b.md` / `.json`（Qwen14B-AWQ 0/8 pass，33,701 条引擎样本）。
   - 早期阶段基线：`pilot_report.md`、`s8_replay_report.md`、`s9_go_nogo.md`、`fig1`–`fig4`。
 - **单次运行目录**（`code/runs/<run_id>/`）：
@@ -79,6 +88,6 @@ code/
   runner/      # 编排器、OpenAIAgent/Planner、工具运行时、vllm_metrics 侧车、工作流导出与判分
   tasks/       # 54 道正式任务 + fs-001 冒烟题（task.json 与初始工作区）
   episodes/    # 运行配置 yaml
-  tests/       # 单元测试与回归测试（295 passed）
+  tests/       # 单元测试与回归测试（300 passed）
   scripts/     # 验收、DAG/工作流查看、M1/M2 实验批处理与分析脚本
 ```

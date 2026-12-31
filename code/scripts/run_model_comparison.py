@@ -27,6 +27,21 @@ from runner.orchestrator import run_episode  # noqa: E402
 from run_s6_matrix import LIMITS_BY_TASK, TASKS  # noqa: E402
 
 VARIANTS: dict[str, dict[str, Any]] = {
+    "flash": {
+        "agent_model": "deepseek-flash",
+        "label": "deepseek-flash",
+        "family": "deepseek",
+        "endpoint_label": "DeepSeek Cloud API",
+        "base_url": "https://api.deepseek.com",
+        "api_key_env": "DEEPSEEK_API_KEY",
+        "planner_provider": "deepseek",
+        "planner_model": "deepseek-chat",
+        "planner_base_url": "https://api.deepseek.com",
+        "planner_api_key_env": "DEEPSEEK_API_KEY",
+        "max_tokens": 8192,
+        "planner_max_tokens": 8192,
+        "engine_metrics": False,
+    },
     "v4pro": {
         "agent_model": "deepseek-v4-pro",
         "label": "DeepSeek-V4-Pro",
@@ -241,6 +256,7 @@ def run_variant(
     variant: str,
     tasks: list[str] | None = None,
     seeds: tuple[int, ...] | list[int] = (SEED,),
+    profile: str = PROFILE,
     force: bool = False,
 ) -> list[dict[str, Any]]:
     load_dotenv(ROOT / ".env")
@@ -251,9 +267,9 @@ def run_variant(
         for task_id in TASKS:
             if tasks and task_id not in tasks:
                 continue
-            ep_id = episode_id(task_id, variant, seed=seed)
-            path = ensure_episode(task_id, variant, seed=seed, force=force)
-            run_dir = run_dir_path(task_id, variant, seed=seed)
+            ep_id = episode_id(task_id, variant, seed=seed, profile=profile)
+            path = ensure_episode(task_id, variant, seed=seed, profile=profile, force=force)
+            run_dir = run_dir_path(task_id, variant, seed=seed, profile=profile)
             if (run_dir / "eval.json").is_file() and not force:
                 results.append({"run_id": ep_id, "action": "skipped-existing"})
                 print(f"[skip] {ep_id}", flush=True)
@@ -280,6 +296,7 @@ def run_variant(
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--variant", choices=sorted(VARIANTS), default="v4pro")
+    parser.add_argument("--profile", choices=("oracle", "pool20", "pool40"), default=PROFILE)
     parser.add_argument("--generate-only", action="store_true")
     parser.add_argument("--task", action="append", choices=TASKS)
     parser.add_argument("--seed", action="append", type=int)
@@ -289,14 +306,14 @@ def main(argv: list[str] | None = None) -> int:
     seeds = tuple(args.seed) if args.seed else (SEED,)
     if args.generate_only:
         paths = [
-            str(ensure_episode(task_id, args.variant, seed=seed, force=args.force))
+            str(ensure_episode(task_id, args.variant, seed=seed, profile=args.profile, force=args.force))
             for seed in seeds
             for task_id in tasks
         ]
         print(json.dumps({"generated": paths}, ensure_ascii=False, indent=2))
         return 0
-    results = run_variant(args.variant, tasks=tasks, seeds=seeds, force=args.force)
-    print(json.dumps({"variant": args.variant, "seeds": list(seeds), "results": results}, ensure_ascii=False, indent=2))
+    results = run_variant(args.variant, tasks=tasks, seeds=seeds, profile=args.profile, force=args.force)
+    print(json.dumps({"variant": args.variant, "profile": args.profile, "seeds": list(seeds), "results": results}, ensure_ascii=False, indent=2))
     return 0
 
 

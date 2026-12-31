@@ -1,0 +1,269 @@
+"""Cross-family nested tool-pool causal disentanglement (oracle < pool20 < pool40)."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+from typing import Any
+
+CODE_ROOT = Path(__file__).resolve().parents[1]
+if str(CODE_ROOT) not in sys.path:
+    sys.path.insert(0, str(CODE_ROOT))
+if str(CODE_ROOT / "scripts") not in sys.path:
+    sys.path.insert(0, str(CODE_ROOT / "scripts"))
+
+import compare_models as cmp  # noqa: E402
+from run_s6_matrix import TASKS  # noqa: E402
+
+RUNS_ROOT = CODE_ROOT / "runs"
+OUT_DIR = RUNS_ROOT / "analysis"
+PROFILES = ("oracle", "pool20", "pool40")
+FAMILIES: tuple[tuple[str, str], ...] = (
+    ("deepseek", "DeepSeek-Flash"),
+    ("qwen35flash", "Qwen3.5-Flash"),
+    ("kimi32flash", "Kimi-K3.2-Flash"),
+)
+
+
+def _run_id(family_id: str, task_id: str, profile: str, seed: int = 0) -> str:
+    if family_id == "deepseek":
+        if profile in ("oracle", "pool20"):
+            return f"{task_id}-pilot-s{seed}-{profile}"
+        return f"{task_id}-modelcmp-flash-s{seed}-{profile}"
+    return f"{task_id}-modelcmp-{family_id}-s{seed}-{profile}"
+
+
+def _distractor_calls(run_dir: Path) -> int:
+    path = run_dir / "tools.json"
+    if not path.is_file():
+        return 0
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return 0
+    calls = data.get("tool_calls") if isinstance(data, dict) else None
+    if not isinstance(calls, list):
+        return 0
+    return sum(1 for item in calls if isinstance(item, dict) and item.get("mock") is True)
+
+
+def _mean(vals: list[float]) -> float | None:
+    return round(sum(vals) / len(vals), 3) if vals else None
+
+
+def build_tool_pool_report(
+    runs_root: Path = RUNS_ROOT,
+    seed: int = 0,
+    tasks: tuple[str, ...] = tuple(TASKS),
+) -> dict[str, Any]:
+    cells: dict[str, dict[str, Any]] = {}
+    for fam_id, fam_label in FAMILIES:
+        fam_cells: dict[str, Any] = {}
+        oracle_schema_mean: float | None = None
+        oracle_tok_mean: float | None = None
+        for profile in PROFILES:
+            rows: list[dict[str, Any]] = []
+            distractors_total = 0
+            for task_id in tasks:
+                rid = _run_id(fam_id, task_id, profile, seed=seed)
+                rdir = runs_root / rid
+                col = cmp.collect_run(rdir) if rdir.is_dir() else None
+                if col is None:
+                    continue
+                m = dict(col["metrics"])
+                m["run_id"] = rid
+                m["task_id"] = task_id
+                d_calls = _distractor_calls(rdir)
+                m["distractor_calls"] = d_calls
+                distractors_total += d_calls
+                rows.append(m)
+
+            status_counts: dict[str, int] = {}
+            for r in rows:
+                st = str(r.get("status") or "unknown")
+                status_counts[st] = status_counts.get(st, 0) + 1
+            passed = [r for r in rows if r.get("status") == "pass"]
+            total_tok_all = sum(float(r.get("tokens") or 0.0) for r in rows)
+            goodput = round(len(passed) / (total_tok_all / 1_000_000.0), 4) if total_tok_all > 0 else None
+
+            pass_tok = _mean([float(r["tokens"]) for r in passed if r.get("tokens") is not None])
+            pass_llm = _mean([float(r["llm_calls"]) for r in passed if r.get("llm_calls") is not None])
+            pass_schema = _mean([
+                float(r["exec_schema_tokens_est"])
+                for r in passed
+                if r.get("exec_schema_tokens_est") is not None
+            ])
+            pass_exec_rework = _mean([
+                float(r["rework_execution_count"])
+                for r in passed
+                if r.get("rework_execution_count") is not None
+            ])
+            pass_cache = _mean([
+                float(r["cache_hit_ratio"])
+                for r in passed
+                if r.get("cache_hit_ratio") is not None
+            ])
+            pass_ttft = _mean([
+                float(r["mean_ttft_ms"])
+                for r in passed
+                if r.get("mean_ttft_ms") is not None
+            ])
+
+            if profile == "oracle":
+                oracle_schema_mean = pass_schema
+                oracle_tok_mean = pass_tok
+
+            decl_tax_est: float | None = None
+            behav_drift_est: float | None = None
+            if (
+                profile != "oracle"
+                and oracle_schema_mean is not None
+                and oracle_tok_mean is not None
+                and pass_schema is not None
+                and pass_llm is not None
+                and pass_tok is not None
+            ):
+                decl_tax_est = round((pass_schema - oracle_schema_mean) * pass_llm, 1)
+                behav_drift_est = round((pass_tok - oracle_tok_mean) - decl_tax_est, 1)
+
+            fam_cells[profile] = {
+                "runs_present": len(rows),
+                "runs_expected": len(tasks),
+                "status_counts": status_counts,
+                "pass_count": len(passed),
+                "pass_rate": round(len(passed) / len(rows), 4) if rows else None,
+                "passing_mean_tokens": pass_tok,
+                "passing_mean_llm_calls": pass_llm,
+                "passing_mean_schema_tokens_est": pass_schema,
+                "decl_tax_tokens_est": decl_tax_est,
+                "behavioral_drift_tokens_est": behav_drift_est,
+                "distractor_calls_total": distractors_total,
+                "passing_mean_exec_rework": pass_exec_rework,
+                "passing_mean_cache_hit": pass_cache,
+                "passing_mean_ttft_ms": pass_ttft,
+                "goodput_passes_per_mtok": goodput,
+                "rows": [
+                    {
+                        "task_id": r["task_id"],
+                        "run_id": r["run_id"],
+                        "status": r.get("status"),
+                        "tokens": r.get("tokens"),
+                        "llm_calls": r.get("llm_calls"),
+                        "exec_schema_tokens_est": r.get("exec_schema_tokens_est"),
+                        "distractor_calls": r.get("distractor_calls"),
+                        "rework_execution_count": r.get("rework_execution_count"),
+                    }
+                    for r in rows
+                ],
+            }
+        cells[fam_id] = {"label": fam_label, "profiles": fam_cells}
+
+    return {
+        "schema_version": "tool_pool_cross_family.v1",
+        "seed": seed,
+        "tasks": list(tasks),
+        "profiles": list(PROFILES),
+        "families": cells,
+    }
+
+
+def _fmt(v: Any, digits: int = 1) -> str:
+    if v is None:
+        return "-"
+    if isinstance(v, int):
+        return f"{v:,}"
+    if isinstance(v, float):
+        return f"{v:,.{digits}f}"
+    return str(v)
+
+
+def render_tool_pool_markdown(report: dict[str, Any]) -> str:
+    lines = [
+        "# 跨家族嵌套工具池因果剥离报告（oracle ⊂ pool20 ⊂ pool40）",
+        "",
+        f"- Seed：{report['seed']}；任务数：{len(report['tasks'])}；家族数：{len(report['families'])}。",
+        "",
+        "## 1. 跨家族三档汇总（声明税 vs. 行为漂移）",
+        "",
+        "| 家族 | 工具档位 | 已有/预期 | 通过/状态 | 成功均值 Tokens | Schema 估计 | 声明税增量 | 行为漂移残差 | 干扰调用数 | 执行返工 | 缓存命中 | Goodput (pass/Mtok) |",
+        "| --- | --- | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+    ]
+    for fam_id, _ in FAMILIES:
+        fam = report["families"][fam_id]
+        for prof in PROFILES:
+            c = fam["profiles"][prof]
+            lines.append(
+                f"| {fam['label']} | `{prof}` | {c['runs_present']}/{c['runs_expected']} | "
+                f"{c['pass_count']} `{json.dumps(c['status_counts'], ensure_ascii=False)}` | "
+                f"{_fmt(c['passing_mean_tokens'])} | {_fmt(c['passing_mean_schema_tokens_est'])} | "
+                f"{_fmt(c['decl_tax_tokens_est'])} | {_fmt(c['behavioral_drift_tokens_est'])} | "
+                f"{c['distractor_calls_total']} | {_fmt(c['passing_mean_exec_rework'], 2)} | "
+                f"{_fmt(c['passing_mean_cache_hit'], 4)} | {_fmt(c['goodput_passes_per_mtok'], 2)} |"
+            )
+    lines.append("")
+    return "\n".join(lines)
+
+
+def render_tool_pool_svg(report: dict[str, Any]) -> str:
+    width = 880
+    group_h = 84
+    top = 64
+    height = top + len(FAMILIES) * group_h + 40
+    max_tok = 1.0
+    for fam_id, _ in FAMILIES:
+        for prof in PROFILES:
+            v = float(report["families"][fam_id]["profiles"][prof].get("passing_mean_tokens") or 0.0)
+            if v > max_tok:
+                max_tok = v
+    colors = {"oracle": "#2563eb", "pool20": "#16a34a", "pool40": "#dc2626"}
+    bar_x = 220
+    bar_w = 500
+    parts = [
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="0 0 {width} {height}">',
+        '<rect width="100%" height="100%" fill="#ffffff"/>',
+        '<text x="24" y="30" font-family="sans-serif" font-size="16" font-weight="bold" fill="#111827">Cross-Family Nested Tool Pool: Passing Mean Tokens (oracle &lt; pool20 &lt; pool40)</text>',
+        '<rect x="24" y="42" width="12" height="12" fill="#2563eb"/><text x="42" y="52" font-family="sans-serif" font-size="11" fill="#374151">oracle</text>',
+        '<rect x="104" y="42" width="12" height="12" fill="#16a34a"/><text x="122" y="52" font-family="sans-serif" font-size="11" fill="#374151">pool20</text>',
+        '<rect x="184" y="42" width="12" height="12" fill="#dc2626"/><text x="202" y="52" font-family="sans-serif" font-size="11" fill="#374151">pool40</text>',
+    ]
+    for idx, (fam_id, fam_label) in enumerate(FAMILIES):
+        y0 = top + idx * group_h
+        parts.append(f'<text x="24" y="{y0 + 36}" font-family="sans-serif" font-size="12" font-weight="bold" fill="#111827">{fam_label}</text>')
+        for p_idx, prof in enumerate(PROFILES):
+            c = report["families"][fam_id]["profiles"][prof]
+            val = float(c.get("passing_mean_tokens") or 0.0)
+            w = max(2, int(round(bar_w * (val / max_tok)))) if val > 0 else 2
+            yy = y0 + p_idx * 22
+            parts.append(f'<rect x="{bar_x}" y="{yy}" width="{bar_w}" height="16" fill="#f3f4f6" rx="3"/>')
+            parts.append(f'<rect x="{bar_x}" y="{yy}" width="{w}" height="16" fill="{colors[prof]}" rx="3"/>')
+            gp = _fmt(c.get("goodput_passes_per_mtok"), 2)
+            lbl = f"{int(round(val)):,} tok | GP {gp}" if val > 0 else "n/a"
+            parts.append(f'<text x="{bar_x + bar_w + 10}" y="{yy + 12}" font-family="sans-serif" font-size="11" fill="#374151">{lbl}</text>')
+    parts.append("</svg>")
+    return "\n".join(parts) + "\n"
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--runs-root", type=Path, default=RUNS_ROOT)
+    parser.add_argument("--out-dir", type=Path, default=OUT_DIR)
+    parser.add_argument("--seed", type=int, default=0)
+    args = parser.parse_args(argv)
+    args.out_dir.mkdir(parents=True, exist_ok=True)
+    rep = build_tool_pool_report(runs_root=args.runs_root, seed=args.seed)
+    jpath = args.out_dir / "tool_pool_cross_family.json"
+    mpath = args.out_dir / "tool_pool_cross_family.md"
+    spath = args.out_dir / "fig7_tool_pool_cross_family.svg"
+    jpath.write_text(json.dumps(rep, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    mpath.write_text(render_tool_pool_markdown(rep), encoding="utf-8")
+    spath.write_text(render_tool_pool_svg(rep), encoding="utf-8")
+    print(f"wrote {jpath}")
+    print(f"wrote {mpath}")
+    print(f"wrote {spath}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

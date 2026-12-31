@@ -5,9 +5,9 @@
 **不只记录智能体答了什么，还记录它怎么计划、实际执行了什么，以及每个节点在时间、Token 与显存上花了多少资源。**
 
 [![Python](https://img.shields.io/badge/python-3.12-blue.svg)](https://www.python.org/)
-[![测试](https://img.shields.io/badge/tests-295%20passed-brightgreen.svg)](#快速开始)
+[![测试](https://img.shields.io/badge/tests-300%20passed-brightgreen.svg)](#快速开始)
 [![任务](https://img.shields.io/badge/tasks-54%20formal-9cf.svg)](#任务集概览)
-[![里程碑](https://img.shields.io/badge/milestone-M3--A%20completed-informational.svg)](#实验结果汇总m1--m3-a)
+[![里程碑](https://img.shields.io/badge/milestone-M3--B%20completed-informational.svg)](#实验结果汇总m1--m3-b)
 
 [English](README.md) · [运行器说明](code/README.md) · [设计方案](设计方案.md) · [数据卡](DATA_CARD.md) · [第 1 周调研报告](notes/调研报告_第1周.md)
 
@@ -63,7 +63,7 @@ python -m venv .venv
 .venv\Scripts\python.exe -m pip install -r requirements.txt
 copy .env.example .env   # 填写 DEEPSEEK_API_KEY
 
-# 运行全量单元测试（295 passed, 71 subtests passed）
+# 运行全量单元测试（300 passed, 71 subtests passed）
 .venv\Scripts\python.exe -m pytest tests -q
 
 # 运行单条冒烟任务（无需 API key）
@@ -72,7 +72,7 @@ copy .env.example .env   # 填写 DEEPSEEK_API_KEY
 
 ---
 
-## 实验结果汇总（M1 – M3-A）
+## 实验结果汇总（M1 – M3-B）
 
 ### 1. M1–M3-A L1 六臂三家族跨模型对比（`oracle`，8 题 × 2 seeds = 16 runs/臂）
 
@@ -88,13 +88,28 @@ copy .env.example .env   # 填写 DEEPSEEK_API_KEY
 - **严格跨家族不变量**（非 DeepSeek 家族 `Qwen3.5-Flash` & `Kimi-K3.2-Flash` 对 `deepseek-flash` 共 23 对成功配对）：7 项工作流结构与缓存指标（`max_width` 100%、`cache_hit_ratio` 100%、`node_count` 95.7%、`plan_coverage` 95.7%、`steps` 95.7%、`depth` 91.3%、`tool_calls` 91.3%）在 ±25% 内保持 `stable_invariant`；`plan_tokens`、`tokens`、`max_prompt_tokens`、`llm_calls`、`rework_execution_count`、`mean_ttft_ms`、`mean_decode_ms`、`mean_tpot_ms` 属 `model_sensitive`。
 - **7B / 14B-AWQ 0% 失败归因**：中小开源模型在长工具链与规划闭环上能力不足（跳过 `python.local`、纯文本幻觉续写、畸形 JSON 触发 HTTP 400、4-bit AWQ 解码约 109.1 ms/tok TPOT），与同家族云端 `Qwen3.5-Flash`（93.8% 通过）形成鲜明对照。
 
-### 2. M2-A L1 去提示泄露审计（Blind vs Guided，4 题 × 2 seeds = 8 runs/组）
+### 2. M2-A & M3-B 跨家族 L1 去提示泄露审计（Blind vs Guided，4 题 × 2 seeds = 8 对/家族）
 
-- 引入隐藏判分器并将提示词与 README 中 4–6 处判分线索清零至 `0` 处，判分检查项保持完全一致：
-  - **Guided**：`8/8` 通过（`100%`），均值 `272,925` tokens，`30.5` 步，执行层返工 `0.75`，交互层返工 `0.00`。
-  - **Blind**：`8/8` 通过（`100%`），均值 `421,203` tokens（**+54.3%**），`35.5` 步，执行层返工 `1.50`，交互层返工 `0.38`。
+- 清除 4–6 处提示/README 泄露线索至 `0` 处、保持判分项完全一致：
+  - `deepseek-flash`：Guided `8/8`（`272,925` tok）→ Blind `8/8`（`421,203` tok，成功均值 **+54.3%**）。
+  - `Qwen3.5-Flash`：Guided `7/8`（全量均值 `447,883` tok）→ Blind `5/8`（全量均值 `585,113` tok，**+30.6%**，3 条触及 1M–1.2M 预算上限）。
+  - `Kimi-K3.2-Flash`：Guided `7/8`（全量均值 `224,400` tok）→ Blind `6/8`（全量均值 `599,268` tok，**+167.1%**，2 条触及 1M–1.2M 预算上限）。
 
-### 3. M2-B & M3-A L2 四道异构长程任务（4 题 × 2 seeds = 8 runs/臂，`oracle`）
+### 3. M3-B 跨家族嵌套工具池因果剥离（`oracle ⊂ pool20 ⊂ pool40`，`seed=0`，72 runs）
+
+| 家族 | `oracle` 通过/均值/GP | `pool20` 通过/均值/GP | `pool40` 通过/均值/GP | 核心发现 |
+| --- | --- | --- | --- | --- |
+| `DeepSeek-Flash` | `8/8` / 147.2K / 6.79 | `7/8` / 190.0K / 4.10 | `8/8` / 225.0K / 4.44 | `pool40` 产生 +45.6K 声明税 + 32.2K 行为漂移（5 次干扰调用） |
+| `Qwen3.5-Flash` | `8/8` / 206.4K / 4.84 | `7/8` / 247.3K / 2.37 | `6/8` / 217.3K / 2.50 | Goodput 接近腰斩（`4.84 → 2.50` pass/Mtok），`pool40` 出现 3 次干扰调用 |
+| `Kimi-K3.2-Flash` | `7/8` / 140.2K / 6.75 | `8/8` / 150.8K / 6.63 | `8/8` / 159.9K / 6.26 | 工具菜单抗干扰稳健（`6.75 → 6.26` pass/Mtok），2–3 次干扰调用 |
+
+### 4. M3-B 计划-执行偏离全景矩阵与轻量化引擎负载耦合实证
+
+- **跨层级 × 跨家族偏离矩阵**（覆盖 **238** 条运行）：总体偏离率 **99.15%（`234/236`）**，L2 执行深度比达 `6.98×–9.48×`；返工总次数与总 Token 呈正相关（`r = 0.2734`）。
+- **40 条真实 GPU 遥测（85,097 条 vLLM `/metrics` 样本，0 抢占）**：冷启缓存命中 `13.6%–33.6%` → 预热后跃升至 `60.0%–86.7%`；`prompt_tokens` 与 KV 峰值强相关（`r = 0.914–0.996`）；`Qwen7B` 上返工请求延迟为正常请求的 **2.16 倍**（`19,661 ms` vs `9,095 ms`）。
+- **HITL KV 保留实证**（RTX 4090 `123,776` tokens 容量、`68.76 s` 真人等待均值）：并发 `C=8`/`C=16` 时，`Naive-Pin` HBM 超载达 `130.6%`/`261.2%`，`HBM-LRU` 驱逐 `31.9%`/`84.2%` 等待会话引发 `37.9K`/`199.6K` 冷重算 token，而 `Gate-Aware-Offload` 将活跃 HBM 压在 `34.8%`/`69.7%`；剔除两层返工后 3 家族 Goodput 由 `3.994` 升至 `4.264` pass/Mtok。
+
+### 5. M2-B & M3-A L2 四道异构长程任务（4 题 × 2 seeds = 8 runs/臂，`oracle`）
 
 | 模型臂 | Pass / Fail / Error | 逐题表现与遥测摘要 |
 | --- | --- | --- |
@@ -103,7 +118,7 @@ copy .env.example .env   # 填写 DEEPSEEK_API_KEY
 | `qwen35flash` API (`qwen3.5-flash`) | **2 / 4 / 2** | `l2-swe-multi-001` 2/2 pass（115K–195K tok）；`l2-sciml-001` 2 fail（`0.8889`/`0.9444`，436K–1.78M tok）；`l2-service-net-001` 2 fail（`0.8824`，485K–706K tok）；`l2-ops-cycle-001` 2 error（触发 `step_limit=100`，339K–1.21M tok） |
 | `Qwen2.5-14B-Instruct-AWQ` (`RTX 4090 D`) | **0 / 6 / 2** | 阶段最高得分达 `0.8824`（SWE）与 `0.7778`（SciML），`l2-service-net-001` 两 seed 均因畸形 JSON 触发 HTTP 400；引擎侧车采集 **33,701** 条样本（0 报错、0 抢占），前缀缓存命中率均值 **72.33%**（最高 `98.38%`），KV 峰值 **45.7%**，TPOT `109.6 ms/tok` |
 
-### 4. 受控底座与校准摘要
+### 6. 受控底座与校准摘要
 
 - **L0 底座**：`code-repair` 30/31 通过、`customer-tickets` 3/3 通过（含 `004` 云端 SSH 隧道实测通过）、`data-reconciliation` 3/3 通过。
 - **工具池与人工门校准**：`oracle` → `pool20` 使成功均值 token 从 `120.1K` 升至 `172.8K`、goodput 从 `4.16` 降至 `2.60` 通过/Mtok；S6.5 12 条真人审批（23 次决定，均值 68.76 s）完成 `llm_user`（`human_calibrated`）校准。
@@ -116,7 +131,9 @@ copy .env.example .env   # 填写 DEEPSEEK_API_KEY
 
 - **汇总分析报告与图表**（`code/runs/analysis/`）：
   - M3-A 六臂三家族对比：`model_comparison_v3.md` / `.json`、`fig6_cross_family_invariance_v3.svg`（另含早期 `model_comparison_v2.*`、`fig5_*`）
-  - M2-A 去提示泄露审计：`blind_vs_guided.md` / `.json`
+  - M3-B 跨家族工具池与 Blind 审计：`tool_pool_cross_family.md` / `.json`、`fig7_tool_pool_cross_family.svg`、`blind_vs_guided_cross_family.md` / `.json`、`fig8_blind_vs_guided_cross_family.svg`
+  - M3-B 偏离全景矩阵与引擎负载耦合：`plan_divergence_report.md` / `.json`、`fig9_plan_divergence_matrix.svg`、`engine_load_coupling.md` / `.json`、`fig10_engine_load_coupling.svg`、`fig11_hitl_kv_simulation.svg`
+  - M2-A 单家族去提示泄露审计：`blind_vs_guided.md` / `.json`
   - M2-B & M3-A L2 长程任务报告：`l2_pilot_report.md` / `.json`（DeepSeek）、`l2_pilot_report_kimi32flash.md` / `.json`（Kimi）、`l2_pilot_report_qwen35flash.md` / `.json`（Qwen3.5-Flash）、`l2_pilot_report_qwen14b.md` / `.json`（Qwen14B-AWQ）
   - 早期 S6/S8/S9 基线报告：`pilot_report.md`、`s8_replay_report.md`、`s9_go_nogo.md`、`fig1`–`fig4` SVG 图表
 - **单次运行原始产物**（`code/runs/<run_id>/`）：
@@ -126,8 +143,8 @@ copy .env.example .env   # 填写 DEEPSEEK_API_KEY
 
 ## 后续路线
 
-- **M1、M2 与 M3-A（已完成）**：vLLM `/metrics` 侧车闭环、Blind vs Guided 审计、4 道冻结 L2 长程任务，以及六臂三家族（`DeepSeek`、`Qwen3.5-Flash`、`Kimi-K3.2-Flash` + 本地 `Qwen2.5-7B/14B-AWQ`）L1/L2 跨家族验证。
-- **M3-B & M4（下一步：引擎负载实证、打包发布与论文收口）**：基于现有 vLLM 遥测数据做轻量化引擎负载耦合实证（保持清晰的 Dataset/Benchmark 边界，不重做重型多并发调度器）+ 发布 Dataset v1.0（Parquet/JSONL + `DATA_CARD.md`）。
+- **M1、M2、M3-A 与 M3-B（已完成）**：vLLM `/metrics` 侧车闭环、六臂三家族 L1/L2 跨家族验证、跨家族嵌套工具池与 Blind 审计、238 条偏离全景矩阵与 40 条 GPU 引擎负载 × HITL/KV 耦合实证。
+- **M4（下一步：Dataset v1.0 打包发布与复现包）**：导出 Parquet/JSONL 发布包、脱敏与许可审计、更新 `DATA_CARD.md`。
 
 ## 许可与联系
 

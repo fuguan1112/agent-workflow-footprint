@@ -1,0 +1,49 @@
+{
+  "episode_id": "l1-wine-001-modelcmp-qwen35flash-s0-pool20",
+  "task": "tasks/l1-wine-001/task.json",
+  "agent": {
+    "kind": "openai",
+    "model": "qwen3.5-flash",
+    "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+    "api_key_env": "QWEN_API_KEY",
+    "temperature": 0.2,
+    "max_tokens": 8192,
+    "stream": true,
+    "extra_body": {
+      "thinking_budget": 8192
+    }
+  },
+  "planner": {
+    "enabled": true,
+    "provider": "qwen",
+    "model": "qwen3.5-flash",
+    "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+    "api_key_env": "QWEN_API_KEY",
+    "temperature": 0.2,
+    "max_tokens": 8192,
+    "timeout_s": 120,
+    "stream": true,
+    "extra_body": {
+      "enable_thinking": false
+    }
+  },
+  "tool_profile": "pool20",
+  "gate_mode": "scripted_user",
+  "gate_policy_id": "lenient",
+  "limits": {
+    "max_steps": 60,
+    "max_tool_calls": 80,
+    "max_tokens": 1000000
+  },
+  "sampling": {
+    "hz": 50
+  },
+  "tools": [
+    "filesystem.mcp",
+    "python.local",
+    "stage.mark",
+    "gate.request"
+  ],
+  "seed": 0,
+  "parallelism": 1
+}

@@ -22,6 +22,7 @@ if str(CODE_ROOT / "scripts") not in sys.path:
     sys.path.insert(0, str(CODE_ROOT / "scripts"))
 
 import pilot_report  # noqa: E402
+from run_model_comparison import VARIANTS, episode_id as cmp_episode_id  # noqa: E402
 from runner.config import ROOT, load_dotenv  # noqa: E402
 from runner.contracts import validate_episode, validate_task  # noqa: E402
 from runner.eval import Evaluator  # noqa: E402
@@ -320,8 +321,104 @@ def blind_task_id(guided_task_id: str) -> str:
     return f"{guided_task_id}-blind"
 
 
-def blind_episode_id(guided_task_id: str, seed: int, profile: str = "oracle") -> str:
-    return f"{blind_task_id(guided_task_id)}-s{seed}-{profile}"
+def blind_episode_id(
+    guided_task_id: str,
+    seed: int,
+    profile: str = "oracle",
+    variant: str = "deepseek",
+) -> str:
+    if variant == "deepseek":
+        return f"{blind_task_id(guided_task_id)}-s{seed}-{profile}"
+    return f"{guided_task_id}-blind-{variant}-s{seed}-{profile}"
+
+
+def build_blind_episode_cfg(
+    guided_id: str,
+    seed: int,
+    *,
+    variant: str = "deepseek",
+    code_root: Path = CODE_ROOT,
+) -> dict[str, Any]:
+    b_id = blind_task_id(guided_id)
+    task = json.loads((code_root / "tasks" / b_id / "task.json").read_text(encoding="utf-8"))
+    limits = dict(LIMITS_BY_TASK.get(guided_id, task.get("budget") or {}))
+    limits.pop("max_usd", None)
+    if variant == "deepseek":
+        agent_cfg: dict[str, Any] = {
+            "kind": "openai",
+            "model": AGENT_MODEL,
+            "base_url": "https://api.deepseek.com",
+            "api_key_env": "DEEPSEEK_API_KEY",
+            "temperature": 0.2,
+            "max_tokens": 8192,
+            "stream": True,
+        }
+        planner_cfg: dict[str, Any] = {
+            "enabled": True,
+            "provider": "deepseek",
+            "model": PLANNER_MODEL,
+            "base_url": "https://api.deepseek.com",
+            "api_key_env": "DEEPSEEK_API_KEY",
+            "temperature": 0.2,
+            "max_tokens": 8192,
+            "timeout_s": 120,
+            "stream": True,
+        }
+    else:
+        spec = VARIANTS[variant]
+        agent_cfg = {
+            "kind": "openai",
+            "model": spec["agent_model"],
+            "base_url": spec.get("base_url", "https://api.deepseek.com"),
+            "api_key_env": spec.get("api_key_env", "DEEPSEEK_API_KEY"),
+            "temperature": float(spec.get("temperature", 0.2)),
+            "max_tokens": int(spec.get("max_tokens", 8192)),
+            "stream": True,
+            **({"extra_body": dict(spec["agent_extra_body"])} if spec.get("agent_extra_body") else {}),
+        }
+        planner_cfg = {
+            "enabled": True,
+            "provider": spec.get("planner_provider", "deepseek"),
+            "model": spec.get("planner_model", PLANNER_MODEL),
+            "base_url": spec.get("planner_base_url", "https://api.deepseek.com"),
+            "api_key_env": spec.get("planner_api_key_env", "DEEPSEEK_API_KEY"),
+            "temperature": float(spec.get("planner_temperature", spec.get("temperature", 0.2))),
+            "max_tokens": int(spec.get("planner_max_tokens", 8192)),
+            "timeout_s": 120,
+            "stream": True,
+            **({"extra_body": dict(spec["planner_extra_body"])} if spec.get("planner_extra_body") else {}),
+        }
+    return {
+        "episode_id": blind_episode_id(guided_id, seed, "oracle", variant=variant),
+        "task": f"tasks/{b_id}/task.json",
+        "agent": agent_cfg,
+        "planner": planner_cfg,
+        "tool_profile": "oracle",
+        "gate_mode": "scripted_user",
+        "gate_policy_id": "lenient",
+        "limits": limits,
+        "sampling": {"hz": 50},
+        "tools": list(task["tools"]),
+        "seed": seed,
+        "parallelism": 1,
+    }
+
+
+def ensure_blind_episode(
+    guided_id: str,
+    seed: int,
+    *,
+    variant: str = "deepseek",
+    code_root: Path = CODE_ROOT,
+    force: bool = False,
+) -> Path:
+    ep_id = blind_episode_id(guided_id, seed, "oracle", variant=variant)
+    ep_path = code_root / "episodes" / f"{ep_id}.yaml"
+    if ep_path.is_file() and not force:
+        return ep_path
+    cfg = build_blind_episode_cfg(guided_id, seed, variant=variant, code_root=code_root)
+    ep_path.write_text(json.dumps(cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return ep_path
 
 
 def guided_episode_id(guided_task_id: str, seed: int, profile: str = "oracle") -> str:
@@ -539,9 +636,14 @@ def run_blind_episodes(
     code_root: Path = CODE_ROOT,
     tasks: tuple[str, ...] = RESEARCH_TASKS,
     seeds: tuple[int, ...] = (0, 1),
+    variant: str = "deepseek",
     force: bool = False,
 ) -> list[dict[str, Any]]:
-    ep_ids = [blind_episode_id(gid, seed) for seed in seeds for gid in tasks]
+    if variant != "deepseek":
+        for seed in seeds:
+            for gid in tasks:
+                ensure_blind_episode(gid, seed, variant=variant, code_root=code_root, force=force)
+    ep_ids = [blind_episode_id(gid, seed, variant=variant) for seed in seeds for gid in tasks]
     return _run_episode_ids(ep_ids, code_root=code_root, force=force)
 
 
@@ -560,18 +662,26 @@ def build_report(
     runs_root: Path | None = None,
     tasks: tuple[str, ...] = RESEARCH_TASKS,
     seeds: tuple[int, ...] = (0, 1),
+    variant: str = "deepseek",
 ) -> dict[str, Any]:
     runs_dir = runs_root or (code_root / "runs")
     hygiene = audit_hygiene(code_root=code_root, tasks=tasks, seeds=seeds, check_initial_eval=False)
-    use_contemp_guided = any((runs_dir / guided_episode_id(gid, seed)).is_dir() for seed in seeds for gid in tasks)
-    guided_arm = "guided_contemporaneous" if use_contemp_guided else "pilot_historical"
+    if variant == "deepseek":
+        use_contemp_guided = any((runs_dir / guided_episode_id(gid, seed)).is_dir() for seed in seeds for gid in tasks)
+        guided_arm = "guided_contemporaneous" if use_contemp_guided else "pilot_historical"
+    else:
+        use_contemp_guided = True
+        guided_arm = f"modelcmp_{variant}"
     pairs: list[dict[str, Any]] = []
     guided_rows: list[dict[str, Any]] = []
     blind_rows: list[dict[str, Any]] = []
     for seed in seeds:
         for guided_id in tasks:
-            g_id = guided_episode_id(guided_id, seed) if use_contemp_guided else f"{guided_id}-pilot-s{seed}-oracle"
-            b_id = blind_episode_id(guided_id, seed)
+            if variant == "deepseek":
+                g_id = guided_episode_id(guided_id, seed) if use_contemp_guided else f"{guided_id}-pilot-s{seed}-oracle"
+            else:
+                g_id = cmp_episode_id(guided_id, variant, seed=seed, profile="oracle")
+            b_id = blind_episode_id(guided_id, seed, variant=variant)
             g_col = pilot_report.collect_run_dir(runs_dir / g_id) if (runs_dir / g_id).is_dir() else None
             b_col = pilot_report.collect_run_dir(runs_dir / b_id) if (runs_dir / b_id).is_dir() else None
             g_row = g_col["row"] if g_col else None
@@ -591,11 +701,13 @@ def build_report(
 
     def _summarize(rows: list[dict[str, Any]]) -> dict[str, Any]:
         passed = [r for r in rows if r.get("status") == "pass"]
+        all_toks = [float(r["tokens"]) for r in rows if r.get("tokens") is not None]
         return {
             "runs_present": len(rows),
             "pass_count": len(passed),
             "pass_rate": round(len(passed) / len(rows), 4) if rows else None,
             "mean_tokens_pass": round(sum(r["tokens"] for r in passed) / len(passed), 2) if passed else None,
+            "mean_tokens_all": round(sum(all_toks) / len(all_toks), 2) if all_toks else None,
             "mean_steps_pass": round(sum(r["steps"] for r in passed) / len(passed), 2) if passed else None,
             "mean_plan_coverage_pass": (
                 round(sum(r["plan_coverage"] for r in passed if r.get("plan_coverage") is not None) / len(passed), 4)
@@ -613,6 +725,7 @@ def build_report(
 
     report = {
         "schema_version": "blind_vs_guided.v1",
+        "variant": variant,
         "guided_arm": guided_arm,
         "tasks": list(tasks),
         "seeds": list(seeds),
@@ -624,6 +737,105 @@ def build_report(
         "pairs": pairs,
     }
     return report
+
+
+def build_cross_family_report(
+    code_root: Path = CODE_ROOT,
+    runs_root: Path | None = None,
+    variants: tuple[str, ...] = ("deepseek", "qwen35flash", "kimi32flash"),
+    tasks: tuple[str, ...] = RESEARCH_TASKS,
+    seeds: tuple[int, ...] = (0, 1),
+) -> dict[str, Any]:
+    families: dict[str, Any] = {}
+    for var in variants:
+        rep = build_report(code_root=code_root, runs_root=runs_root, tasks=tasks, seeds=seeds, variant=var)
+        g = rep["summary"]["guided"]
+        b = rep["summary"]["blind"]
+        tok_delta_pct = (
+            round((b["mean_tokens_pass"] - g["mean_tokens_pass"]) / g["mean_tokens_pass"] * 100.0, 2)
+            if g.get("mean_tokens_pass") and b.get("mean_tokens_pass") else None
+        )
+        families[var] = {
+            "label": "DeepSeek-Flash" if var == "deepseek" else str(VARIANTS[var]["label"]),
+            "guided": g,
+            "blind": b,
+            "token_delta_pct": tok_delta_pct,
+            "pairs": rep["pairs"],
+        }
+    return {
+        "schema_version": "blind_vs_guided_cross_family.v1",
+        "variants": list(variants),
+        "tasks": list(tasks),
+        "seeds": list(seeds),
+        "families": families,
+    }
+
+
+def render_cross_family_markdown(report: dict[str, Any]) -> str:
+    lines = [
+        "# 跨家族 L1 去提示泄露审计对比报告（Blind vs Guided）",
+        "",
+        f"- 家族：{', '.join(report['variants'])}；任务：4 道实证科研题 × Seeds {report['seeds']}（每家族 8 对）。",
+        "",
+        "## 1. 跨家族汇总",
+        "",
+        "| 家族臂 | 组别 | 已有/预期 | 通过数 | 通过率 | 成功均值 Tokens | 全量均值 Tokens | Blind 相对增量 | 成功均值步数 | 计划覆盖率 | 执行层返工 | 交互层返工 |",
+        "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+    ]
+    for var in report["variants"]:
+        fam = report["families"][var]
+        g = fam["guided"]
+        b = fam["blind"]
+        delta_s = f"+{fam['token_delta_pct']}%" if fam.get("token_delta_pct") is not None and fam["token_delta_pct"] >= 0 else (f"{fam['token_delta_pct']}%" if fam.get("token_delta_pct") is not None else "-")
+        lines.append(
+            f"| {fam['label']} | Guided | {g['runs_present']}/8 | {g['pass_count']} | {g['pass_rate']} | {g['mean_tokens_pass']} | {g.get('mean_tokens_all')} | - | {g['mean_steps_pass']} | {g['mean_plan_coverage_pass']} | {g['mean_rework_exec_pass']} | {g['mean_rework_inter_pass']} |"
+        )
+        lines.append(
+            f"| {fam['label']} | Blind | {b['runs_present']}/8 | {b['pass_count']} | {b['pass_rate']} | {b['mean_tokens_pass']} | {b.get('mean_tokens_all')} | **{delta_s}** | {b['mean_steps_pass']} | {b['mean_plan_coverage_pass']} | {b['mean_rework_exec_pass']} | {b['mean_rework_inter_pass']} |"
+        )
+    lines.append("")
+    return "\n".join(lines)
+
+
+def render_cross_family_svg(report: dict[str, Any]) -> str:
+    variants = report["variants"]
+    width = 860
+    group_h = 68
+    top = 64
+    height = top + max(1, len(variants)) * group_h + 48
+    max_tok = 1.0
+    for var in variants:
+        fam = report["families"][var]
+        for grp in ("guided", "blind"):
+            val = float(fam[grp].get("mean_tokens_pass") or 0.0)
+            if val > max_tok:
+                max_tok = val
+    bar_x = 240
+    bar_w = 460
+    parts = [
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="0 0 {width} {height}">',
+        '<rect width="100%" height="100%" fill="#ffffff"/>',
+        '<text x="24" y="32" font-family="sans-serif" font-size="16" font-weight="bold" fill="#111827">Cross-Family Blind vs. Guided Audit (Passing Mean Tokens)</text>',
+        '<rect x="24" y="44" width="12" height="12" fill="#2563eb"/><text x="42" y="54" font-family="sans-serif" font-size="11" fill="#374151">Guided</text>',
+        '<rect x="104" y="44" width="12" height="12" fill="#ea580c"/><text x="122" y="54" font-family="sans-serif" font-size="11" fill="#374151">Blind</text>',
+    ]
+    for idx, var in enumerate(variants):
+        fam = report["families"][var]
+        y0 = top + idx * group_h
+        parts.append(f'<text x="24" y="{y0 + 26}" font-family="sans-serif" font-size="12" font-weight="bold" fill="#111827">{fam["label"]}</text>')
+        for g_idx, (grp, color) in enumerate((("guided", "#2563eb"), ("blind", "#ea580c"))):
+            val = float(fam[grp].get("mean_tokens_pass") or 0.0)
+            w = max(2, int(round(bar_w * (val / max_tok)))) if val > 0 else 2
+            yy = y0 + g_idx * 24
+            parts.append(f'<rect x="{bar_x}" y="{yy}" width="{bar_w}" height="18" fill="#f3f4f6" rx="3"/>')
+            parts.append(f'<rect x="{bar_x}" y="{yy}" width="{w}" height="18" fill="{color}" rx="3"/>')
+            label = f"{int(round(val)):,} tok" if val > 0 else "n/a"
+            if grp == "blind" and fam.get("token_delta_pct") is not None:
+                sign = "+" if fam["token_delta_pct"] >= 0 else ""
+                label += f" ({sign}{fam['token_delta_pct']}%)"
+            parts.append(f'<text x="{bar_x + bar_w + 10}" y="{yy + 13}" font-family="sans-serif" font-size="11" fill="#374151">{label}</text>')
+    parts.append("</svg>")
+    return "\n".join(parts) + "\n"
 
 
 def render_markdown(report: dict[str, Any]) -> str:
@@ -675,6 +887,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--run", action="store_true")
     parser.add_argument("--run-guided", action="store_true")
     parser.add_argument("--report", action="store_true")
+    parser.add_argument("--report-all", action="store_true")
+    parser.add_argument("--variant", choices=("deepseek", "qwen35flash", "kimi32flash"), default="deepseek")
     parser.add_argument("--task", action="append", choices=RESEARCH_TASKS)
     parser.add_argument("--seed", action="append", type=int)
     parser.add_argument("--force", action="store_true")
@@ -690,21 +904,34 @@ def main(argv: list[str] | None = None) -> int:
         verified = audit_hygiene(CODE_ROOT, tasks=tasks, seeds=seeds, check_initial_eval=True)
         print(json.dumps({"verified": verified}, ensure_ascii=False, indent=2))
     if args.run:
-        ran = run_blind_episodes(CODE_ROOT, tasks=tasks, seeds=seeds, force=args.force)
+        ran = run_blind_episodes(CODE_ROOT, tasks=tasks, seeds=seeds, variant=args.variant, force=args.force)
         print(json.dumps({"ran": ran}, ensure_ascii=False, indent=2))
     if args.run_guided:
         ran_g = run_guided_episodes(CODE_ROOT, tasks=tasks, seeds=seeds, force=args.force)
         print(json.dumps({"ran_guided": ran_g}, ensure_ascii=False, indent=2))
-    if args.report or not any((args.build, args.verify, args.run, args.run_guided)):
-        report = build_report(CODE_ROOT, tasks=tasks, seeds=seeds)
+    if args.report_all:
+        cross = build_cross_family_report(CODE_ROOT, tasks=tasks, seeds=seeds)
         out_dir = CODE_ROOT / "runs" / "analysis"
         out_dir.mkdir(parents=True, exist_ok=True)
-        (out_dir / "blind_vs_guided.json").write_text(
+        (out_dir / "blind_vs_guided_cross_family.json").write_text(
+            json.dumps(cross, ensure_ascii=False, indent=2) + "\n", encoding="utf-8",
+        )
+        (out_dir / "blind_vs_guided_cross_family.md").write_text(render_cross_family_markdown(cross), encoding="utf-8")
+        (out_dir / "fig8_blind_vs_guided_cross_family.svg").write_text(render_cross_family_svg(cross), encoding="utf-8")
+        print(f"wrote {out_dir / 'blind_vs_guided_cross_family.json'}")
+        print(f"wrote {out_dir / 'blind_vs_guided_cross_family.md'}")
+        print(f"wrote {out_dir / 'fig8_blind_vs_guided_cross_family.svg'}")
+    if args.report or not any((args.build, args.verify, args.run, args.run_guided, args.report_all)):
+        report = build_report(CODE_ROOT, tasks=tasks, seeds=seeds, variant=args.variant)
+        out_dir = CODE_ROOT / "runs" / "analysis"
+        out_dir.mkdir(parents=True, exist_ok=True)
+        suffix = "" if args.variant == "deepseek" else f"_{args.variant}"
+        (out_dir / f"blind_vs_guided{suffix}.json").write_text(
             json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8",
         )
-        (out_dir / "blind_vs_guided.md").write_text(render_markdown(report), encoding="utf-8")
-        print(f"wrote {out_dir / 'blind_vs_guided.json'}")
-        print(f"wrote {out_dir / 'blind_vs_guided.md'}")
+        (out_dir / f"blind_vs_guided{suffix}.md").write_text(render_markdown(report), encoding="utf-8")
+        print(f"wrote {out_dir / f'blind_vs_guided{suffix}.json'}")
+        print(f"wrote {out_dir / f'blind_vs_guided{suffix}.md'}")
     return 0
 
 
