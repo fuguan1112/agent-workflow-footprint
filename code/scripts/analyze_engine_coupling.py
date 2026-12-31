@@ -179,6 +179,8 @@ def analyze_vllm_telemetry(runs_root: Path = RUNS_ROOT) -> dict[str, Any]:
             "cold_cache_hit_mean": _mean(b["cold_cache"]),
             "warm_cache_hit_mean": _mean(b["warm_cache"]),
             "prompt_kv_pearson_r": _pearson(b["prompt_tokens"], b["req_kv_peaks"]),
+            "normal_req_count": len(b["normal_lat"]),
+            "rework_req_count": len(b["rework_lat"]),
             "normal_req_mean_latency_ms": _mean(b["normal_lat"]),
             "rework_req_mean_latency_ms": _mean(b["rework_lat"]),
             "normal_req_mean_kv_perc": _mean(b["normal_kv"]),
@@ -242,17 +244,30 @@ def simulate_hitl_kv_policies(
                 (l2_contexts if is_l2_pass else l1_contexts).append(max(pts))
             run_tok = float((ev.get("token_usage") or {}).get("total_tokens") or 0.0)
             total_tokens_all += run_tok
+            inter_tok = float(ev.get("rework_tokens") or 0.0)
+            exec_tok = 0.0
             if isinstance(wf, dict):
-                wf_sum = wf.get("summary") or {}
+                seq_to_step = {
+                    int(n["seq"]): int(n["step_id"])
+                    for n in (wf.get("nodes") or [])
+                    if isinstance(n, dict) and n.get("seq") is not None and n.get("step_id") is not None
+                }
                 rw = (wf.get("derived") or {}).get("rework") or {}
-                by_layer = rw.get("by_layer") if isinstance(rw.get("by_layer"), dict) else {}
-                n_nodes = max(1, int(wf_sum.get("node_count") or 1))
-                n_exec = int(wf_sum.get("rework_execution_count") if wf_sum.get("rework_execution_count") is not None else (by_layer.get("execution") or {}).get("count", 0))
-                n_inter = int(wf_sum.get("rework_interaction_count") if wf_sum.get("rework_interaction_count") is not None else (by_layer.get("interaction") or {}).get("count", 0))
-                if n_exec > 0:
-                    exec_rework_tok_est += run_tok * min(0.5, n_exec / n_nodes)
-                if n_inter > 0:
-                    inter_rework_tok_est += run_tok * min(0.4, (n_inter * 3) / n_nodes)
+                rw_next_steps: set[int] = set()
+                for rw_ev in rw.get("events") or []:
+                    if not isinstance(rw_ev, dict) or rw_ev.get("layer") != "execution":
+                        continue
+                    if rw_ev.get("step_id") is not None:
+                        rw_next_steps.add(int(rw_ev["step_id"]) + 1)
+                    elif rw_ev.get("seq") is not None and int(rw_ev["seq"]) in seq_to_step:
+                        rw_next_steps.add(seq_to_step[int(rw_ev["seq"])] + 1)
+                for r in reqs or []:
+                    if isinstance(r, dict) and r.get("step_id") is not None and int(r["step_id"]) in rw_next_steps:
+                        exec_tok += float(r.get("total_tokens") or 0.0)
+            inter_tok = min(inter_tok, run_tok)
+            exec_tok = min(exec_tok, max(0.0, run_tok - inter_tok))
+            exec_rework_tok_est += exec_tok
+            inter_rework_tok_est += inter_tok
 
     l1_ctx_mean = round(sum(l1_contexts) / len(l1_contexts), 1) if l1_contexts else 18500.0
     l2_ctx_mean = round(sum(l2_contexts) / len(l2_contexts), 1) if l2_contexts else 42000.0
@@ -364,14 +379,14 @@ def render_engine_coupling_markdown(report: dict[str, Any]) -> str:
         lines.append(
             f"| {c['label']} | {c['runs']} | {c['samples']:,} | {c['preemptions_total']} | {kv_str} | "
             f"{_fmt((c['cold_cache_hit_mean'] or 0)*100, 1)}% | {_fmt((c['warm_cache_hit_mean'] or 0)*100, 1)}% | "
-            f"{_fmt(c['prompt_kv_pearson_r'], 4)} | {_fmt(c['normal_req_mean_latency_ms'], 0)} | {_fmt(c['rework_req_mean_latency_ms'], 0)} |"
+            f"{_fmt(c['prompt_kv_pearson_r'], 4)} | {_fmt(c['normal_req_mean_latency_ms'], 0)} (n={c.get('normal_req_count', 0)}) | {_fmt(c['rework_req_mean_latency_ms'], 0)} (n={c.get('rework_req_count', 0)}) |"
         )
     lines.extend([
         "",
-        "## 2. Trace 驱动 HITL 长等待 × KV-Cache 保留策略对比（RTX 4090 容量：`{:,}` tokens）".format(sim["hbm_kv_capacity_tokens"]),
+        "## 2. Trace 驱动 HITL 长等待 × KV-Cache 保留策略对比（分析模型，RTX 4090 容量：`{:,}` tokens）".format(sim["hbm_kv_capacity_tokens"]),
         "",
-        f"- 校准参数：23 次真人审批等待均值 **{sim['human_gate_mean_wait_s']} s**（最大 {sim['human_gate_max_wait_s']} s），"
-        f"单会话平均峰值 KV 上下文 **{sim['mixed_session_kv_tokens']:,.0f} tokens**（L1 均值 {sim['l1_passing_mean_max_prompt_tokens']:,.0f}，L2 均值 {sim['l2_passing_mean_max_prompt_tokens']:,.0f}）。",
+        f"- 校准参数（分析模型）：基于 S6.5 23 次真人审批等待均值 **{sim['human_gate_mean_wait_s']} s**（最大 {sim['human_gate_max_wait_s']} s）与单轮活跃执行窗口 `25 s` 假设，"
+        f"结合实测 3 家族通过轨迹单会话峰值上下文 **{sim['mixed_session_kv_tokens']:,.0f} tokens**（L1 均值 {sim['l1_passing_mean_max_prompt_tokens']:,.0f}，L2 均值 {sim['l2_passing_mean_max_prompt_tokens']:,.0f}）与 8-KV-head GQA 估算 DRAM 占用。",
         "",
         "| 并发路数 C | 活跃 / 等待会话 | 总 KV 需求 (tokens) | `HBM-LRU` 驱逐率 | `HBM-LRU` 冷重算 tokens | `Naive-Pin` HBM 利用率 | `Gate-Aware-Offload` HBM 利用率 | Offload DRAM 占用 (MB) |",
         "| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |",

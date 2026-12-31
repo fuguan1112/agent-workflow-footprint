@@ -49,6 +49,24 @@ def _distractor_calls(run_dir: Path) -> int:
     return sum(1 for item in calls if isinstance(item, dict) and item.get("mock") is True)
 
 
+def _schema_tokens_fallback(run_dir: Path, metrics: dict[str, Any]) -> float | None:
+    val = metrics.get("exec_schema_tokens_est")
+    if val is not None:
+        return float(val)
+    rm_path = run_dir / "run_meta.json"
+    if rm_path.is_file():
+        try:
+            rm = json.loads(rm_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            rm = {}
+        if isinstance(rm, dict):
+            if rm.get("schema_tokens_est") is not None:
+                return float(rm["schema_tokens_est"])
+            if rm.get("schema_chars") is not None:
+                return float(round(float(rm["schema_chars"]) / 4.0))
+    return None
+
+
 def _mean(vals: list[float]) -> float | None:
     return round(sum(vals) / len(vals), 3) if vals else None
 
@@ -61,8 +79,7 @@ def build_tool_pool_report(
     cells: dict[str, dict[str, Any]] = {}
     for fam_id, fam_label in FAMILIES:
         fam_cells: dict[str, Any] = {}
-        oracle_schema_mean: float | None = None
-        oracle_tok_mean: float | None = None
+        oracle_pass_by_task: dict[str, dict[str, Any]] = {}
         for profile in PROFILES:
             rows: list[dict[str, Any]] = []
             distractors_total = 0
@@ -75,6 +92,7 @@ def build_tool_pool_report(
                 m = dict(col["metrics"])
                 m["run_id"] = rid
                 m["task_id"] = task_id
+                m["exec_schema_tokens_est"] = _schema_tokens_fallback(rdir, m)
                 d_calls = _distractor_calls(rdir)
                 m["distractor_calls"] = d_calls
                 distractors_total += d_calls
@@ -85,6 +103,7 @@ def build_tool_pool_report(
                 st = str(r.get("status") or "unknown")
                 status_counts[st] = status_counts.get(st, 0) + 1
             passed = [r for r in rows if r.get("status") == "pass"]
+            pass_by_task = {r["task_id"]: r for r in passed}
             total_tok_all = sum(float(r.get("tokens") or 0.0) for r in rows)
             goodput = round(len(passed) / (total_tok_all / 1_000_000.0), 4) if total_tok_all > 0 else None
 
@@ -112,21 +131,30 @@ def build_tool_pool_report(
             ])
 
             if profile == "oracle":
-                oracle_schema_mean = pass_schema
-                oracle_tok_mean = pass_tok
+                oracle_pass_by_task = pass_by_task
 
+            paired_n = 0
+            paired_oracle_tok: float | None = None
+            paired_prof_tok: float | None = None
+            paired_delta_pct: float | None = None
             decl_tax_est: float | None = None
             behav_drift_est: float | None = None
-            if (
-                profile != "oracle"
-                and oracle_schema_mean is not None
-                and oracle_tok_mean is not None
-                and pass_schema is not None
-                and pass_llm is not None
-                and pass_tok is not None
-            ):
-                decl_tax_est = round((pass_schema - oracle_schema_mean) * pass_llm, 1)
-                behav_drift_est = round((pass_tok - oracle_tok_mean) - decl_tax_est, 1)
+            if profile != "oracle":
+                common = sorted(set(oracle_pass_by_task) & set(pass_by_task))
+                paired_n = len(common)
+                if common:
+                    o_rows = [oracle_pass_by_task[t] for t in common]
+                    p_rows = [pass_by_task[t] for t in common]
+                    paired_oracle_tok = _mean([float(r["tokens"]) for r in o_rows if r.get("tokens") is not None])
+                    paired_prof_tok = _mean([float(r["tokens"]) for r in p_rows if r.get("tokens") is not None])
+                    if paired_oracle_tok and paired_prof_tok is not None:
+                        paired_delta_pct = round((paired_prof_tok - paired_oracle_tok) / paired_oracle_tok * 100.0, 2)
+                    o_schema = _mean([float(r["exec_schema_tokens_est"]) for r in o_rows if r.get("exec_schema_tokens_est") is not None])
+                    p_schema = _mean([float(r["exec_schema_tokens_est"]) for r in p_rows if r.get("exec_schema_tokens_est") is not None])
+                    p_llm = _mean([float(r["llm_calls"]) for r in p_rows if r.get("llm_calls") is not None])
+                    if o_schema is not None and p_schema is not None and p_llm is not None and paired_oracle_tok is not None and paired_prof_tok is not None:
+                        decl_tax_est = round((p_schema - o_schema) * p_llm, 1)
+                        behav_drift_est = round((paired_prof_tok - paired_oracle_tok) - decl_tax_est, 1)
 
             fam_cells[profile] = {
                 "runs_present": len(rows),
@@ -135,6 +163,10 @@ def build_tool_pool_report(
                 "pass_count": len(passed),
                 "pass_rate": round(len(passed) / len(rows), 4) if rows else None,
                 "passing_mean_tokens": pass_tok,
+                "paired_n": paired_n if profile != "oracle" else len(passed),
+                "paired_oracle_mean_tokens": paired_oracle_tok,
+                "paired_profile_mean_tokens": paired_prof_tok,
+                "paired_token_delta_pct": paired_delta_pct,
                 "passing_mean_llm_calls": pass_llm,
                 "passing_mean_schema_tokens_est": pass_schema,
                 "decl_tax_tokens_est": decl_tax_est,
@@ -185,18 +217,21 @@ def render_tool_pool_markdown(report: dict[str, Any]) -> str:
         "",
         f"- Seed：{report['seed']}；任务数：{len(report['tasks'])}；家族数：{len(report['families'])}。",
         "",
-        "## 1. 跨家族三档汇总（声明税 vs. 行为漂移）",
+        "## 1. 跨家族三档汇总（严格同题成功配对：声明税 vs. 行为漂移）",
         "",
-        "| 家族 | 工具档位 | 已有/预期 | 通过/状态 | 成功均值 Tokens | Schema 估计 | 声明税增量 | 行为漂移残差 | 干扰调用数 | 执行返工 | 缓存命中 | Goodput (pass/Mtok) |",
-        "| --- | --- | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+        "| 家族 | 工具档位 | 已有/预期 | 通过/状态 | 配对数 n | 同题相对 oracle Δ% | 成功均值 Tokens | Schema 估计 | 声明税增量 | 行为漂移残差 | 干扰调用数 | 执行返工 | 缓存命中 | Goodput (pass/Mtok) |",
+        "| --- | --- | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
     ]
     for fam_id, _ in FAMILIES:
         fam = report["families"][fam_id]
         for prof in PROFILES:
             c = fam["profiles"][prof]
+            d_pct = c.get("paired_token_delta_pct")
+            d_str = f"{d_pct:+.1f}%" if d_pct is not None else "-"
             lines.append(
                 f"| {fam['label']} | `{prof}` | {c['runs_present']}/{c['runs_expected']} | "
                 f"{c['pass_count']} `{json.dumps(c['status_counts'], ensure_ascii=False)}` | "
+                f"{c.get('paired_n', '-')} | {d_str} | "
                 f"{_fmt(c['passing_mean_tokens'])} | {_fmt(c['passing_mean_schema_tokens_est'])} | "
                 f"{_fmt(c['decl_tax_tokens_est'])} | {_fmt(c['behavioral_drift_tokens_est'])} | "
                 f"{c['distractor_calls_total']} | {_fmt(c['passing_mean_exec_rework'], 2)} | "

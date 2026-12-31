@@ -58,6 +58,7 @@ class M3BOfflineAnalyzersTest(unittest.TestCase):
 
         rep = tool_pool_mod.build_tool_pool_report(runs_root=tmp, seed=0)
         self.assertEqual(rep["schema_version"], "tool_pool_cross_family.v1")
+        self.assertIn("paired_token_delta_pct", rep["families"]["deepseek"]["profiles"]["pool40"])
         md = tool_pool_mod.render_tool_pool_markdown(rep)
         svg = tool_pool_mod.render_tool_pool_svg(rep)
         self.assertIn("DeepSeek-Flash", md)
@@ -87,6 +88,8 @@ class M3BOfflineAnalyzersTest(unittest.TestCase):
 
         rep = eng_mod.build_engine_coupling_report(runs_root=tmp)
         self.assertEqual(rep["schema_version"], "engine_load_coupling.v1")
+        self.assertIn("normal_req_count", rep["vllm_telemetry"]["qwen7b_l1"])
+        self.assertIn("rework_req_count", rep["vllm_telemetry"]["qwen7b_l1"])
         self.assertEqual(len(rep["hitl_kv_simulation"]["policies"]), 5)
         md = eng_mod.render_engine_coupling_markdown(rep)
         self.assertIn("Gate-Aware-Offload", md)

@@ -101,14 +101,14 @@ copy .env.example .env   # set DEEPSEEK_API_KEY
 | Family | `oracle` Pass / Tok / GP | `pool20` Pass / Tok / GP | `pool40` Pass / Tok / GP | Key Insight |
 | --- | --- | --- | --- | --- |
 | `DeepSeek-Flash` | `8/8` / 147.2K / 6.79 | `7/8` / 190.0K / 4.10 | `8/8` / 225.0K / 4.44 | `pool40` adds +45.6K declaration tax + 32.2K behavioral drift (5 distractor calls) |
-| `Qwen3.5-Flash` | `8/8` / 206.4K / 4.84 | `7/8` / 247.3K / 2.37 | `6/8` / 217.3K / 2.50 | Goodput drops ~50% (`4.84 → 2.50` pass/Mtok); 3 distractor calls in `pool40` |
+| `Qwen3.5-Flash` | `8/8` / 206.4K / 4.84 | `7/8` / 247.3K / 2.37 | `6/8` / 217.3K / 2.50 | Paired `pool40` **+26.4%** (n=6; +44.2K decl tax + 1.2K drift); Goodput drops ~50% |
 | `Kimi-K3.2-Flash` | `7/8` / 140.2K / 6.75 | `8/8` / 150.8K / 6.63 | `8/8` / 159.9K / 6.26 | Strong schema resilience (`6.75 → 6.26` pass/Mtok), 2–3 distractor calls |
 
 ### 4. M3-B Unified Divergence Matrix & Lightweight Engine-Load Coupling
 
-- **Cross-tier × cross-family divergence** (**238** classified runs across L0/L1/L2): **99.15% (`234/236`)** diverge from initial plan, while execution depth expands up to `6.98×–9.48×` in L2; rework count correlates positively with total tokens (`r = 0.2734`).
+- **Cross-tier × cross-family divergence** (**238** classified runs across L0/L1/L2): **99.15% (`234/236`)** diverge from initial plan, while execution depth expands up to `6.98×–9.48×` in L2; rework count correlates positively with total tokens (`r = 0.2910`).
 - **40 GPU runs (85,097 vLLM `/metrics` samples, 0 preemptions)**: prefix cache hit jumps from `13.6%–33.6%` (cold step 1) to `60.0%–86.7%` (warm step 3+); `prompt_tokens` correlates strongly with KV peak (`r = 0.914–0.996`); on `Qwen7B`, rework requests take **2.16×** longer than normal requests (`19,661 ms` vs `9,095 ms`).
-- **HITL KV retention case study** (RTX 4090 `123,776`-token HBM budget, `68.76 s` human gate wait): at `C=8`/`C=16`, `Naive-Pin` overflows HBM (`130.6%` / `261.2%`) and `HBM-LRU` evicts `31.9%` / `84.2%` of waiting sessions (`37.9K` / `199.6K` cold re-prefill tokens), whereas `Gate-Aware-Offload` keeps active HBM at `34.8%` / `69.7%`. Goodput rises from `3.994` to `4.264` pass/Mtok when excluding two-layer rework.
+- **HITL KV retention analytical study** (RTX 4090 `123,776`-token HBM budget, `68.76 s` human gate wait): at `C=8`/`C=16`, `Naive-Pin` overflows HBM (`130.6%` / `261.2%`) and `HBM-LRU` evicts `31.9%` / `84.2%` of waiting sessions (`37.9K` / `199.6K` cold re-prefill tokens), whereas `Gate-Aware-Offload` keeps active HBM at `34.8%` / `69.7%`. Goodput rises from `3.994` to `4.424` (excl. exec rework) and **`5.206` pass/Mtok** (excl. all two-layer rework).
 
 ### 5. M2-B & M3-A L2 Heterogeneous Long-Horizon Suite (4 tasks × 2 seeds = 8 runs/arm, `oracle`)
 

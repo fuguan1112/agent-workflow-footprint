@@ -755,11 +755,32 @@ def build_cross_family_report(
             round((b["mean_tokens_pass"] - g["mean_tokens_pass"]) / g["mean_tokens_pass"] * 100.0, 2)
             if g.get("mean_tokens_pass") and b.get("mean_tokens_pass") else None
         )
+        all_delta_pct = (
+            round((b["mean_tokens_all"] - g["mean_tokens_all"]) / g["mean_tokens_all"] * 100.0, 2)
+            if g.get("mean_tokens_all") and b.get("mean_tokens_all") else None
+        )
+        matched = [
+            p for p in rep["pairs"]
+            if p.get("guided") and p.get("blind")
+            and p["guided"].get("status") == "pass" and p["blind"].get("status") == "pass"
+            and p["guided"].get("tokens") is not None and p["blind"].get("tokens") is not None
+        ]
+        paired_g = round(sum(float(p["guided"]["tokens"]) for p in matched) / len(matched), 2) if matched else None
+        paired_b = round(sum(float(p["blind"]["tokens"]) for p in matched) / len(matched), 2) if matched else None
+        paired_delta_pct = (
+            round((paired_b - paired_g) / paired_g * 100.0, 2)
+            if paired_g and paired_b is not None else None
+        )
         families[var] = {
             "label": "DeepSeek-Flash" if var == "deepseek" else str(VARIANTS[var]["label"]),
             "guided": g,
             "blind": b,
             "token_delta_pct": tok_delta_pct,
+            "all_runs_token_delta_pct": all_delta_pct,
+            "paired_pass_n": len(matched),
+            "paired_guided_mean_tokens": paired_g,
+            "paired_blind_mean_tokens": paired_b,
+            "paired_token_delta_pct": paired_delta_pct,
             "pairs": rep["pairs"],
         }
     return {
@@ -779,19 +800,22 @@ def render_cross_family_markdown(report: dict[str, Any]) -> str:
         "",
         "## 1. 跨家族汇总",
         "",
-        "| 家族臂 | 组别 | 已有/预期 | 通过数 | 通过率 | 成功均值 Tokens | 全量均值 Tokens | Blind 相对增量 | 成功均值步数 | 计划覆盖率 | 执行层返工 | 交互层返工 |",
-        "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+        "| 家族臂 | 组别 | 已有/预期 | 通过数 | 通过率 | 成功均值 Tokens | 全量均值 Tokens | 同题成功配对 Δ% (n) | 全量8题均值 Δ% | 成功均值步数 | 计划覆盖率 | 执行层返工 | 交互层返工 |",
+        "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
     ]
     for var in report["variants"]:
         fam = report["families"][var]
         g = fam["guided"]
         b = fam["blind"]
-        delta_s = f"+{fam['token_delta_pct']}%" if fam.get("token_delta_pct") is not None and fam["token_delta_pct"] >= 0 else (f"{fam['token_delta_pct']}%" if fam.get("token_delta_pct") is not None else "-")
+        p_pct = fam.get("paired_token_delta_pct")
+        p_str = f"{p_pct:+.2f}% (n={fam.get('paired_pass_n', 0)})" if p_pct is not None else "-"
+        a_pct = fam.get("all_runs_token_delta_pct")
+        a_str = f"{a_pct:+.2f}%" if a_pct is not None else "-"
         lines.append(
-            f"| {fam['label']} | Guided | {g['runs_present']}/8 | {g['pass_count']} | {g['pass_rate']} | {g['mean_tokens_pass']} | {g.get('mean_tokens_all')} | - | {g['mean_steps_pass']} | {g['mean_plan_coverage_pass']} | {g['mean_rework_exec_pass']} | {g['mean_rework_inter_pass']} |"
+            f"| {fam['label']} | Guided | {g['runs_present']}/8 | {g['pass_count']} | {g['pass_rate']} | {g['mean_tokens_pass']} | {g.get('mean_tokens_all')} | - | - | {g['mean_steps_pass']} | {g['mean_plan_coverage_pass']} | {g['mean_rework_exec_pass']} | {g['mean_rework_inter_pass']} |"
         )
         lines.append(
-            f"| {fam['label']} | Blind | {b['runs_present']}/8 | {b['pass_count']} | {b['pass_rate']} | {b['mean_tokens_pass']} | {b.get('mean_tokens_all')} | **{delta_s}** | {b['mean_steps_pass']} | {b['mean_plan_coverage_pass']} | {b['mean_rework_exec_pass']} | {b['mean_rework_inter_pass']} |"
+            f"| {fam['label']} | Blind | {b['runs_present']}/8 | {b['pass_count']} | {b['pass_rate']} | {b['mean_tokens_pass']} | {b.get('mean_tokens_all')} | {p_str} | **{a_str}** | {b['mean_steps_pass']} | {b['mean_plan_coverage_pass']} | {b['mean_rework_exec_pass']} | {b['mean_rework_inter_pass']} |"
         )
     lines.append("")
     return "\n".join(lines)

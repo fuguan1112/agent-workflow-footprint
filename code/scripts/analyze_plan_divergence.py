@@ -170,8 +170,15 @@ def build_plan_divergence_report(runs_root: Path = RUNS_ROOT) -> dict[str, Any]:
             continue
         ev = _read_json(rdir / "eval.json")
         wf = _read_json(rdir / "workflow.json")
+        rm = _read_json(rdir / "run_meta.json")
         if not isinstance(ev, dict):
             continue
+        if not isinstance(wf, dict):
+            try:
+                from runner.workflow import build_workflow
+                wf = build_workflow(rdir)
+            except Exception:
+                wf = None
         pa = ev.get("plan_alignment") if isinstance(ev.get("plan_alignment"), dict) else {}
         wf_sum = wf.get("summary") if isinstance(wf, dict) and isinstance(wf.get("summary"), dict) else {}
         wf_drv = wf.get("derived") if isinstance(wf, dict) and isinstance(wf.get("derived"), dict) else {}
@@ -185,6 +192,7 @@ def build_plan_divergence_report(runs_root: Path = RUNS_ROOT) -> dict[str, Any]:
             inter_rw = (by_layer.get("interaction") or {}).get("count", 0)
         reasons = wf_sum.get("rework_reason_counts") or rw.get("reasons") or {}
         tok_usage = ev.get("token_usage") if isinstance(ev.get("token_usage"), dict) else {}
+        rm_tok = rm.get("tokens") if isinstance(rm, dict) else None
         row = {
             "run_id": rdir.name,
             "cohort": cid,
@@ -198,7 +206,7 @@ def build_plan_divergence_report(runs_root: Path = RUNS_ROOT) -> dict[str, Any]:
             "rework_exec": int(exec_rw or 0),
             "rework_inter": int(inter_rw or 0),
             "rework_reasons": reasons,
-            "tokens": tok_usage.get("total_tokens") or wf_sum.get("tokens") or 0,
+            "tokens": tok_usage.get("total_tokens") or wf_sum.get("tokens") or rm_tok or 0,
         }
         buckets[cid].append(row)
         all_rows.append(row)
