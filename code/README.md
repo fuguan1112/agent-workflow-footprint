@@ -13,7 +13,7 @@ python -m venv .venv
 copy .env.example .env   # 填写 DEEPSEEK_API_KEY
 ```
 
-运行全量回归测试（当前 **300 passed, 71 subtests passed**）：
+运行全量回归测试（当前 **304 passed, 71 subtests passed**）：
 
 ```powershell
 .venv\Scripts\python.exe -m pytest tests -q
@@ -58,8 +58,9 @@ copy .env.example .env   # 填写 DEEPSEEK_API_KEY
 .venv\Scripts\python.exe scripts\run_l2_pilot.py --variant deepseek --seeds 0 1 --force
 .venv\Scripts\python.exe scripts\run_l2_pilot.py --variant qwen14b --seeds 0 1 --report-only
 
-# 4) AutoDL 云主机批处理入口（vLLM + M1/M2 GPU 实验）
-# 见 scripts/autodl_run_m1_gpu.sh 与 scripts/autodl_run_m2_gpu.sh
+# 4) M4 一键复现全部 16 份分析产物 & 导出 Dataset Release v1.0
+.venv\Scripts\python.exe scripts\reproduce_all_reports.py
+.venv\Scripts\python.exe scripts\export_release_bundle.py
 ```
 
 ---
@@ -75,7 +76,7 @@ copy .env.example .env   # 填写 DEEPSEEK_API_KEY
   - `plan_divergence_report.md` / `.json`、`fig9_plan_divergence_matrix.svg`：覆盖 238 条运行的跨层级 × 跨家族计划偏离矩阵。
   - `engine_load_coupling.md` / `.json`、`fig10_engine_load_coupling.svg`、`fig11_hitl_kv_simulation.svg`：85,097 条 vLLM 遥测耦合与 HITL KV 保留策略对比。
   - `l2_pilot_report.md` / `.json`（DeepSeek **7/8 pass**）、`l2_pilot_report_kimi32flash.md` / `.json`（Kimi **4/8 pass**）、`l2_pilot_report_qwen35flash.md` / `.json`（Qwen3.5-Flash **2/8 pass**）与 `l2_pilot_report_qwen14b.md` / `.json`（Qwen14B-AWQ 0/8 pass，33,701 条引擎样本）。
-  - 早期阶段基线：`pilot_report.md`、`s8_replay_report.md`、`s9_go_nogo.md`、`fig1`–`fig4`。
+  - `release_v1/`（M4 发布包）：**250** 个规范 Episode、`4,033` 条请求、`5,623` 条工具、`85,097` 条引擎样本、OTel/AIPerf 互操作迹及 `release_audit.md`（**PASS**，0 泄露）。
 - **单次运行目录**（`code/runs/<run_id>/`）：
   - `plan.json`、`trace.jsonl`、`eval.json`、`run_meta.json`、`workflow.json`、`load.csv`、`requests.json`、`tools.json`、`stages.json`，GPU 运行另含 `engine_metrics.jsonl`。
 
@@ -88,6 +89,6 @@ code/
   runner/      # 编排器、OpenAIAgent/Planner、工具运行时、vllm_metrics 侧车、工作流导出与判分
   tasks/       # 54 道正式任务 + fs-001 冒烟题（task.json 与初始工作区）
   episodes/    # 运行配置 yaml
-  tests/       # 单元测试与回归测试（300 passed）
+  tests/       # 单元测试与回归测试（304 passed）
   scripts/     # 验收、DAG/工作流查看、M1/M2 实验批处理与分析脚本
 ```

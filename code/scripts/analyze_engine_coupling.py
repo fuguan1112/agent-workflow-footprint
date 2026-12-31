@@ -321,6 +321,25 @@ def simulate_hitl_kv_policies(
         if total_tokens_all > (exec_rework_tok_est + inter_rework_tok_est) else None
     )
 
+    window_sensitivity: list[dict[str, Any]] = []
+    for active_s in (15.0, 25.0, 45.0):
+        g_frac = round(mean_wait_s / (mean_wait_s + active_s), 4)
+        for c in (8, 16):
+            w_sess = round(c * g_frac, 2)
+            a_sess = round(c - w_sess, 2)
+            a_kv = round(a_sess * mixed_ctx, 1)
+            w_kv = round(w_sess * mixed_ctx, 1)
+            tot_kv = round(a_kv + w_kv, 1)
+            evict_kv = min(w_kv, max(0.0, tot_kv - hbm_cap))
+            window_sensitivity.append({
+                "active_window_s": active_s,
+                "concurrency": c,
+                "gate_wait_duty_fraction": g_frac,
+                "lru_eviction_rate": round(evict_kv / w_kv, 4) if w_kv > 0 else 0.0,
+                "pin_hbm_util": round(tot_kv / hbm_cap, 4),
+                "offload_hbm_util": round(a_kv / hbm_cap, 4),
+            })
+
     return {
         "hbm_kv_capacity_tokens": hbm_cap,
         "human_gate_samples": len(waits_s),
@@ -331,6 +350,7 @@ def simulate_hitl_kv_policies(
         "mixed_session_kv_tokens": mixed_ctx,
         "gate_wait_duty_fraction": gate_frac,
         "policies": policies_rows,
+        "window_sensitivity": window_sensitivity,
         "goodput_sensitivity": {
             "passing_runs": pass_count,
             "total_tokens": round(total_tokens_all, 1),
@@ -396,6 +416,18 @@ def render_engine_coupling_markdown(report: dict[str, Any]) -> str:
             f"| {p['concurrency']} | {p['active_sessions']} / {p['waiting_sessions']} | {p['total_kv_tokens']:,.0f} | "
             f"{p['lru_eviction_rate']*100:.1f}% | {p['lru_cold_reprefill_tokens']:,.0f} | "
             f"{p['pin_hbm_util']*100:.1f}% | **{p['offload_hbm_util']*100:.1f}%** | {p['offload_dram_est_mb']} |"
+        )
+    lines.extend([
+        "",
+        "### 2.1 活跃执行窗口假设敏感度扫参（15s / 25s / 45s，C ∈ {8, 16}）",
+        "",
+        "| 活跃窗口假设 | 并发 C | 门等待占空比 | `HBM-LRU` 驱逐率 | `Naive-Pin` HBM 利用率 | `Gate-Aware-Offload` HBM 利用率 |",
+        "| ---: | ---: | ---: | ---: | ---: | ---: |",
+    ])
+    for ws in sim.get("window_sensitivity") or []:
+        lines.append(
+            f"| {ws['active_window_s']:.0f} s | {ws['concurrency']} | {ws['gate_wait_duty_fraction']*100:.1f}% | "
+            f"{ws['lru_eviction_rate']*100:.1f}% | {ws['pin_hbm_util']*100:.1f}% | **{ws['offload_hbm_util']*100:.1f}%** |"
         )
     lines.extend([
         "",

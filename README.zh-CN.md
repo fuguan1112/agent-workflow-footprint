@@ -5,9 +5,9 @@
 **不只记录智能体答了什么，还记录它怎么计划、实际执行了什么，以及每个节点在时间、Token 与显存上花了多少资源。**
 
 [![Python](https://img.shields.io/badge/python-3.12-blue.svg)](https://www.python.org/)
-[![测试](https://img.shields.io/badge/tests-300%20passed-brightgreen.svg)](#快速开始)
+[![测试](https://img.shields.io/badge/tests-304%20passed-brightgreen.svg)](#快速开始)
 [![任务](https://img.shields.io/badge/tasks-54%20formal-9cf.svg)](#任务集概览)
-[![里程碑](https://img.shields.io/badge/milestone-M3--B%20completed-informational.svg)](#实验结果汇总m1--m3-b)
+[![里程碑](https://img.shields.io/badge/milestone-Release%20v1.0%20(M4)-informational.svg)](#实验结果汇总m1--m3-b)
 
 [English](README.md) · [运行器说明](code/README.md) · [设计方案](设计方案.md) · [数据卡](DATA_CARD.md) · [第 1 周调研报告](notes/调研报告_第1周.md)
 
@@ -63,7 +63,7 @@ python -m venv .venv
 .venv\Scripts\python.exe -m pip install -r requirements.txt
 copy .env.example .env   # 填写 DEEPSEEK_API_KEY
 
-# 运行全量单元测试（300 passed, 71 subtests passed）
+# 运行全量单元测试（304 passed, 71 subtests passed）
 .venv\Scripts\python.exe -m pytest tests -q
 
 # 运行单条冒烟任务（无需 API key）
@@ -136,15 +136,15 @@ copy .env.example .env   # 填写 DEEPSEEK_API_KEY
   - M2-A 单家族去提示泄露审计：`blind_vs_guided.md` / `.json`
   - M2-B & M3-A L2 长程任务报告：`l2_pilot_report.md` / `.json`（DeepSeek）、`l2_pilot_report_kimi32flash.md` / `.json`（Kimi）、`l2_pilot_report_qwen35flash.md` / `.json`（Qwen3.5-Flash）、`l2_pilot_report_qwen14b.md` / `.json`（Qwen14B-AWQ）
   - 早期 S6/S8/S9 基线报告：`pilot_report.md`、`s8_replay_report.md`、`s9_go_nogo.md`、`fig1`–`fig4` SVG 图表
-- **单次运行原始产物**（`code/runs/<run_id>/`）：
-  - 每个 run 目录内包含 `plan.json`、`trace.jsonl`、`eval.json`、`run_meta.json`、`workflow.json`、`load.csv`、`requests.json`、`tools.json`、`stages.json`；GPU 运行另含 `engine_metrics.jsonl`。
+- **M4 Dataset Release v1.0 发布包**（`code/runs/release_v1/`）：
+  - **250** 个规范 Episode（`episodes.jsonl`、`workflows.jsonl`）、**4,033** 条请求、**5,623** 条工具调用、**902** 条阶段区间、**85,097** 条 vLLM 遥测，附带 OpenTelemetry `gen_ai` 与 AIPerf 回放互操作迹（`release_audit.md`：**PASS**，密钥/宿主机路径/PII 泄露均为 `0`）。
+  - 一键复现与导出：`.venv\Scripts\python.exe scripts\reproduce_all_reports.py` 与 `scripts\export_release_bundle.py`。
 
 ---
 
 ## 后续路线
 
-- **M1、M2、M3-A 与 M3-B（已完成）**：vLLM `/metrics` 侧车闭环、六臂三家族 L1/L2 跨家族验证、跨家族嵌套工具池与 Blind 审计、238 条偏离全景矩阵与 40 条 GPU 引擎负载 × HITL/KV 耦合实证。
-- **M4（下一步：Dataset v1.0 打包发布与复现包）**：导出 Parquet/JSONL 发布包、脱敏与许可审计、更新 `DATA_CARD.md`。
+- **M1–M4（已完成）**：vLLM `/metrics` 侧车闭环、六臂三家族 L1/L2 跨家族验证、跨家族嵌套工具池与 Blind 审计、238 条偏离全景矩阵、40 条 GPU 引擎负载 × HITL/KV 耦合实证，以及 **Dataset Release v1.0 发布包**（250 条脱敏 Episode、OTel/AIPerf 互操作、`DATA_CARD.md` 与 16 份报告一键复现）。
 
 ## 许可与联系
 

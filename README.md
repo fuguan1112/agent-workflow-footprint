@@ -5,9 +5,9 @@
 **Record not only what an LLM agent answered, but how it planned, what it executed, and what each node cost in time, tokens, and GPU memory.**
 
 [![Python](https://img.shields.io/badge/python-3.12-blue.svg)](https://www.python.org/)
-[![Tests](https://img.shields.io/badge/tests-300%20passed-brightgreen.svg)](#quick-start)
+[![Tests](https://img.shields.io/badge/tests-304%20passed-brightgreen.svg)](#quick-start)
 [![Tasks](https://img.shields.io/badge/tasks-54%20formal-9cf.svg)](#task-suite)
-[![Milestone](https://img.shields.io/badge/milestone-M3--B%20completed-informational.svg)](#experimental-results-m1--m3-b)
+[![Milestone](https://img.shields.io/badge/milestone-Release%20v1.0%20(M4)-informational.svg)](#experimental-results-m1--m3-b)
 
 [中文](README.zh-CN.md) · [Runner Docs (中文)](code/README.md) · [Design (中文)](设计方案.md) · [Data Card](DATA_CARD.md) · [Week-1 Survey (中文)](notes/调研报告_第1周.md)
 
@@ -64,7 +64,7 @@ python -m venv .venv
 .venv/Scripts/python.exe -m pip install -r requirements.txt
 copy .env.example .env   # set DEEPSEEK_API_KEY
 
-# Run full regression suite (300 passed, 71 subtests passed)
+# Run full regression suite (304 passed, 71 subtests passed)
 .venv/Scripts/python.exe -m pytest tests -q
 
 # Run a single smoke episode (no API key needed)
@@ -137,15 +137,15 @@ copy .env.example .env   # set DEEPSEEK_API_KEY
   - M2-A Single-Family Blind Audit: `blind_vs_guided.{md,json}`
   - M2-B & M3-A L2 Reports: `l2_pilot_report.md` / `.json` (DeepSeek), `l2_pilot_report_kimi32flash.md` / `.json` (Kimi), `l2_pilot_report_qwen35flash.md` / `.json` (Qwen3.5-Flash), `l2_pilot_report_qwen14b.md` / `.json` (Qwen14B-AWQ)
   - Earlier S6/S8/S9 Baselines: `pilot_report.md`, `s8_replay_report.md`, `s9_go_nogo.md`, `fig1`–`fig4` SVGs
-- **Per-Run Raw Artifacts** (`code/runs/<run_id>/`):
-  - `plan.json`, `trace.jsonl`, `eval.json`, `run_meta.json`, `workflow.json`, `load.csv`, `requests.json`, `tools.json`, `stages.json`, plus `engine_metrics.jsonl` on GPU runs.
+- **M4 Dataset Release v1.0** (`code/runs/release_v1/`):
+  - **250** canonical episodes (`episodes.jsonl`, `workflows.jsonl`), **4,033** requests, **5,623** tool calls, **902** stages, **85,097** vLLM samples, plus OTel `gen_ai` & AIPerf interop traces (`release_audit.md`: **PASS**, `0` secret/path/PII leaks).
+  - One-click reproduction & export: `.venv/Scripts/python.exe scripts/reproduce_all_reports.py` and `scripts/export_release_bundle.py`.
 
 ---
 
 ## Roadmap
 
-- **M1, M2, M3-A & M3-B (completed)** — vLLM `/metrics` sidecar, 6-arm 3-family L1/L2 validation, cross-family Tool Pool (`oracle`/`pool20`/`pool40`) & Blind vs. Guided audits, 238-run divergence matrix, and 40-run vLLM + HITL/KV coupling study.
-- **M4 (next — Dataset v1.0 Release & Reproducibility Bundle)** — Export Parquet/JSONL release bundle + privacy/license audit + update `DATA_CARD.md`.
+- **M1–M4 (completed)** — vLLM `/metrics` sidecar, 6-arm 3-family L1/L2 validation, cross-family Tool Pool (`oracle`/`pool20`/`pool40`) & Blind vs. Guided audits, 238-run divergence matrix, 40-run vLLM + HITL/KV coupling study, and **Dataset Release v1.0** (`250` sanitized episodes, OTel/AIPerf interop, `DATA_CARD.md`, and 16-artifact one-click reproduction).
 
 ## License & Contact
 
