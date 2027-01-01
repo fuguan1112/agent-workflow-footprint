@@ -73,37 +73,41 @@ def _mean(vals: list[float]) -> float | None:
 
 def build_tool_pool_report(
     runs_root: Path = RUNS_ROOT,
-    seed: int = 0,
+    seed: int | None = None,
+    seeds: tuple[int, ...] = (0, 1),
     tasks: tuple[str, ...] = tuple(TASKS),
 ) -> dict[str, Any]:
+    active_seeds = (seed,) if seed is not None else tuple(seeds)
     cells: dict[str, dict[str, Any]] = {}
     for fam_id, fam_label in FAMILIES:
         fam_cells: dict[str, Any] = {}
-        oracle_pass_by_task: dict[str, dict[str, Any]] = {}
+        oracle_pass_by_key: dict[tuple[str, int], dict[str, Any]] = {}
         for profile in PROFILES:
             rows: list[dict[str, Any]] = []
             distractors_total = 0
-            for task_id in tasks:
-                rid = _run_id(fam_id, task_id, profile, seed=seed)
-                rdir = runs_root / rid
-                col = cmp.collect_run(rdir) if rdir.is_dir() else None
-                if col is None:
-                    continue
-                m = dict(col["metrics"])
-                m["run_id"] = rid
-                m["task_id"] = task_id
-                m["exec_schema_tokens_est"] = _schema_tokens_fallback(rdir, m)
-                d_calls = _distractor_calls(rdir)
-                m["distractor_calls"] = d_calls
-                distractors_total += d_calls
-                rows.append(m)
+            for s in active_seeds:
+                for task_id in tasks:
+                    rid = _run_id(fam_id, task_id, profile, seed=s)
+                    rdir = runs_root / rid
+                    col = cmp.collect_run(rdir) if rdir.is_dir() else None
+                    if col is None:
+                        continue
+                    m = dict(col["metrics"])
+                    m["run_id"] = rid
+                    m["task_id"] = task_id
+                    m["seed"] = s
+                    m["exec_schema_tokens_est"] = _schema_tokens_fallback(rdir, m)
+                    d_calls = _distractor_calls(rdir)
+                    m["distractor_calls"] = d_calls
+                    distractors_total += d_calls
+                    rows.append(m)
 
             status_counts: dict[str, int] = {}
             for r in rows:
                 st = str(r.get("status") or "unknown")
                 status_counts[st] = status_counts.get(st, 0) + 1
             passed = [r for r in rows if r.get("status") == "pass"]
-            pass_by_task = {r["task_id"]: r for r in passed}
+            pass_by_key = {(r["task_id"], int(r["seed"])): r for r in passed}
             total_tok_all = sum(float(r.get("tokens") or 0.0) for r in rows)
             goodput = round(len(passed) / (total_tok_all / 1_000_000.0), 4) if total_tok_all > 0 else None
 
@@ -131,7 +135,7 @@ def build_tool_pool_report(
             ])
 
             if profile == "oracle":
-                oracle_pass_by_task = pass_by_task
+                oracle_pass_by_key = pass_by_key
 
             paired_n = 0
             paired_oracle_tok: float | None = None
@@ -140,11 +144,11 @@ def build_tool_pool_report(
             decl_tax_est: float | None = None
             behav_drift_est: float | None = None
             if profile != "oracle":
-                common = sorted(set(oracle_pass_by_task) & set(pass_by_task))
+                common = sorted(set(oracle_pass_by_key) & set(pass_by_key))
                 paired_n = len(common)
                 if common:
-                    o_rows = [oracle_pass_by_task[t] for t in common]
-                    p_rows = [pass_by_task[t] for t in common]
+                    o_rows = [oracle_pass_by_key[k] for k in common]
+                    p_rows = [pass_by_key[k] for k in common]
                     paired_oracle_tok = _mean([float(r["tokens"]) for r in o_rows if r.get("tokens") is not None])
                     paired_prof_tok = _mean([float(r["tokens"]) for r in p_rows if r.get("tokens") is not None])
                     if paired_oracle_tok and paired_prof_tok is not None:
@@ -156,9 +160,35 @@ def build_tool_pool_report(
                         decl_tax_est = round((p_schema - o_schema) * p_llm, 1)
                         behav_drift_est = round((paired_prof_tok - paired_oracle_tok) - decl_tax_est, 1)
 
+            by_seed: dict[str, Any] = {}
+            for s in active_seeds:
+                s_rows = [r for r in rows if int(r.get("seed", -1)) == s]
+                s_pass = [r for r in s_rows if r.get("status") == "pass"]
+                s_tok_all = sum(float(r.get("tokens") or 0.0) for r in s_rows)
+                s_gp = round(len(s_pass) / (s_tok_all / 1_000_000.0), 4) if s_tok_all > 0 else None
+                s_paired_n = len(s_pass) if profile == "oracle" else 0
+                s_delta: float | None = None
+                if profile != "oracle":
+                    s_common = sorted(
+                        k for k in (set(oracle_pass_by_key) & set(pass_by_key)) if k[1] == s
+                    )
+                    s_paired_n = len(s_common)
+                    if s_common:
+                        so = _mean([float(oracle_pass_by_key[k]["tokens"]) for k in s_common if oracle_pass_by_key[k].get("tokens") is not None])
+                        sp = _mean([float(pass_by_key[k]["tokens"]) for k in s_common if pass_by_key[k].get("tokens") is not None])
+                        if so and sp is not None:
+                            s_delta = round((sp - so) / so * 100.0, 2)
+                by_seed[str(s)] = {
+                    "runs_present": len(s_rows),
+                    "pass_count": len(s_pass),
+                    "paired_n": s_paired_n,
+                    "paired_token_delta_pct": s_delta,
+                    "goodput_passes_per_mtok": s_gp,
+                }
+
             fam_cells[profile] = {
                 "runs_present": len(rows),
-                "runs_expected": len(tasks),
+                "runs_expected": len(tasks) * len(active_seeds),
                 "status_counts": status_counts,
                 "pass_count": len(passed),
                 "pass_rate": round(len(passed) / len(rows), 4) if rows else None,
@@ -176,9 +206,11 @@ def build_tool_pool_report(
                 "passing_mean_cache_hit": pass_cache,
                 "passing_mean_ttft_ms": pass_ttft,
                 "goodput_passes_per_mtok": goodput,
+                "by_seed": by_seed,
                 "rows": [
                     {
                         "task_id": r["task_id"],
+                        "seed": r["seed"],
                         "run_id": r["run_id"],
                         "status": r.get("status"),
                         "tokens": r.get("tokens"),
@@ -194,7 +226,8 @@ def build_tool_pool_report(
 
     return {
         "schema_version": "tool_pool_cross_family.v1",
-        "seed": seed,
+        "seed": active_seeds[0] if active_seeds else 0,
+        "seeds": list(active_seeds),
         "tasks": list(tasks),
         "profiles": list(PROFILES),
         "families": cells,
@@ -212,12 +245,13 @@ def _fmt(v: Any, digits: int = 1) -> str:
 
 
 def render_tool_pool_markdown(report: dict[str, Any]) -> str:
+    seeds_list = report.get("seeds") or [report.get("seed", 0)]
     lines = [
         "# 跨家族嵌套工具池因果剥离报告（oracle ⊂ pool20 ⊂ pool40）",
         "",
-        f"- Seed：{report['seed']}；任务数：{len(report['tasks'])}；家族数：{len(report['families'])}。",
+        f"- Seeds：{seeds_list}；任务数：{len(report['tasks'])}；家族数：{len(report['families'])}；每档预期：{len(report['tasks']) * len(seeds_list)} 条。",
         "",
-        "## 1. 跨家族三档汇总（严格同题成功配对：声明税 vs. 行为漂移）",
+        "## 1. 跨家族三档汇总（严格同题同 Seed 成功配对：声明税 vs. 行为漂移）",
         "",
         "| 家族 | 工具档位 | 已有/预期 | 通过/状态 | 配对数 n | 同题相对 oracle Δ% | 成功均值 Tokens | Schema 估计 | 声明税增量 | 行为漂移残差 | 干扰调用数 | 执行返工 | 缓存命中 | Goodput (pass/Mtok) |",
         "| --- | --- | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
@@ -237,6 +271,26 @@ def render_tool_pool_markdown(report: dict[str, Any]) -> str:
                 f"{c['distractor_calls_total']} | {_fmt(c['passing_mean_exec_rework'], 2)} | "
                 f"{_fmt(c['passing_mean_cache_hit'], 4)} | {_fmt(c['goodput_passes_per_mtok'], 2)} |"
             )
+    if len(seeds_list) > 1:
+        lines.extend([
+            "",
+            "## 2. 分 Seed 一致性校验（Seed 0 vs. Seed 1）",
+            "",
+            "| 家族 | 工具档位 | Seed 0 通过 | Seed 0 Δ% | Seed 0 GP | Seed 1 通过 | Seed 1 Δ% | Seed 1 GP |",
+            "| --- | --- | --- | ---: | ---: | --- | ---: | ---: |",
+        ])
+        for fam_id, _ in FAMILIES:
+            fam = report["families"][fam_id]
+            for prof in PROFILES:
+                bs = fam["profiles"][prof].get("by_seed") or {}
+                s0 = bs.get(str(seeds_list[0])) or {}
+                s1 = bs.get(str(seeds_list[1])) or {}
+                d0 = f"{s0['paired_token_delta_pct']:+.1f}%" if s0.get("paired_token_delta_pct") is not None else "-"
+                d1 = f"{s1['paired_token_delta_pct']:+.1f}%" if s1.get("paired_token_delta_pct") is not None else "-"
+                lines.append(
+                    f"| {fam['label']} | `{prof}` | {s0.get('pass_count', 0)}/{s0.get('runs_present', 0)} | {d0} | {_fmt(s0.get('goodput_passes_per_mtok'), 2)} | "
+                    f"{s1.get('pass_count', 0)}/{s1.get('runs_present', 0)} | {d1} | {_fmt(s1.get('goodput_passes_per_mtok'), 2)} |"
+                )
     lines.append("")
     return "\n".join(lines)
 
@@ -284,10 +338,11 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--runs-root", type=Path, default=RUNS_ROOT)
     parser.add_argument("--out-dir", type=Path, default=OUT_DIR)
-    parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--seed", type=int, default=None)
+    parser.add_argument("--seeds", nargs="+", type=int, default=[0, 1])
     args = parser.parse_args(argv)
     args.out_dir.mkdir(parents=True, exist_ok=True)
-    rep = build_tool_pool_report(runs_root=args.runs_root, seed=args.seed)
+    rep = build_tool_pool_report(runs_root=args.runs_root, seed=args.seed, seeds=tuple(args.seeds))
     jpath = args.out_dir / "tool_pool_cross_family.json"
     mpath = args.out_dir / "tool_pool_cross_family.md"
     spath = args.out_dir / "fig7_tool_pool_cross_family.svg"

@@ -56,11 +56,11 @@ def classify_run_id(run_id: str) -> str | None:
     if re.match(r"^l1-[a-z0-9-]+-blind-(qwen35flash|kimi32flash)-s[01]-oracle$", run_id):
         arm = run_id.split("-blind-")[1].split("-s")[0]
         return f"L1-blind-{arm}"
-    if re.match(r"^l1-[a-z0-9-]+-pilot-s0-pool20$", run_id) or re.match(
-        r"^l1-[a-z0-9-]+-modelcmp-(qwen35flash|kimi32flash)-s0-pool20$", run_id
+    if re.match(r"^l1-[a-z0-9-]+-pilot-s[01]-pool20$", run_id) or re.match(
+        r"^l1-[a-z0-9-]+-modelcmp-(qwen35flash|kimi32flash)-s[01]-pool20$", run_id
     ):
         return "L1-pool20-all"
-    if re.match(r"^l1-[a-z0-9-]+-modelcmp-(flash|qwen35flash|kimi32flash)-s0-pool40$", run_id):
+    if re.match(r"^l1-[a-z0-9-]+-modelcmp-(flash|qwen35flash|kimi32flash)-s[01]-pool40$", run_id):
         return "L1-pool40-all"
     if re.match(r"^l2-[a-z0-9-]+-(deepseek|kimi32flash|qwen35flash|qwen14b)-s[01]-oracle$", run_id):
         for arm in ("deepseek", "kimi32flash", "qwen35flash", "qwen14b"):

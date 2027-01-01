@@ -97,19 +97,19 @@ copy .env.example .env   # set DEEPSEEK_API_KEY
   - `Qwen3.5-Flash`: Guided `7/8` (mean `447,883` all tok) → Blind `5/8` (mean `585,113` all tok, **+30.6%**, 3 runs hit 1M–1.2M caps).
   - `Kimi-K3.2-Flash`: Guided `7/8` (mean `224,400` all tok) → Blind `6/8` (mean `599,268` all tok, **+167.1%**, 2 runs hit 1M–1.2M caps).
 
-### 3. M3-B Cross-Family Nested Tool Pools (`oracle ⊂ pool20 ⊂ pool40`, `seed=0`, 72 runs)
+### 3. M3-B Cross-Family Nested Tool Pools (`oracle ⊂ pool20 ⊂ pool40`, `seeds 0 & 1`, 144 runs)
 
-| Family | `oracle` Pass / Tok / GP | `pool20` Pass / Tok / GP | `pool40` Pass / Tok / GP | Key Insight |
+| Family | `oracle` Pass / Tok / GP | `pool20` Pass / Tok / GP | `pool40` Pass / Tok / GP | Key Insight (Strictly Paired `n` across Seeds 0–1) |
 | --- | --- | --- | --- | --- |
-| `DeepSeek-Flash` | `8/8` / 147.2K / 6.79 | `7/8` / 190.0K / 4.10 | `8/8` / 225.0K / 4.44 | `pool40` adds +45.6K declaration tax + 32.2K behavioral drift (5 distractor calls) |
-| `Qwen3.5-Flash` | `8/8` / 206.4K / 4.84 | `7/8` / 247.3K / 2.37 | `6/8` / 217.3K / 2.50 | Paired `pool40` **+26.4%** (n=6; +44.2K decl tax + 1.2K drift); Goodput drops ~50% |
-| `Kimi-K3.2-Flash` | `7/8` / 140.2K / 6.75 | `8/8` / 150.8K / 6.63 | `8/8` / 159.9K / 6.26 | Strong schema resilience (`6.75 → 6.26` pass/Mtok), 2–3 distractor calls |
+| `DeepSeek-Flash` | `12/16` / 120.1K / 4.16 | `12/16` / 172.8K / 2.60 | `16/16` / 213.7K / 4.68 | `pool40` **+48.1%** (n=12; +39.0K decl tax + 18.8K drift; S0 +52.8%, S1 +26.8%) |
+| `Qwen3.5-Flash` | `15/16` / 219.4K / 3.48 | `14/16` / 260.2K / 2.39 | `14/16` / 267.6K / 2.89 | `pool20` **+29.3%** / `pool40` **+13.8%** (S0 +26.4%, S1 +6.0%); +45.9K decl tax |
+| `Kimi-K3.2-Flash` | `15/16` / 151.8K / 6.43 | `16/16` / 145.6K / 6.87 | `16/16` / 159.2K / 6.28 | Strong schema resilience (`6.43 → 6.28` pass/Mtok; +2.2% paired), 2–4 distractor calls |
 
 ### 4. M3-B Unified Divergence Matrix & Engine-Load Coupling (with Real Concurrent vLLM HITL-KV Benchmark)
 
-- **Cross-tier × cross-family divergence** (**254** classified runs across L0/L1/L2): **99.21% (`250/252`)** diverge from initial plan, while execution depth expands up to `5.35×–9.48×` in L2; rework count correlates positively with total tokens (`r = 0.2884`).
+- **Cross-tier × cross-family divergence** (**302** classified runs across L0/L1/L2): **99.33% (`298/300`)** diverge from initial plan, while execution depth expands up to `5.35×–9.48×` in L2; rework count correlates positively with total tokens (`r = 0.2910`).
 - **56 GPU runs (92,870 vLLM `/metrics` samples, 0 preemptions)**: prefix cache hit jumps from `13.6%–41.5%` (cold step 1) to `60.0%–89.8%` (warm step 3+); `prompt_tokens` correlates strongly with KV peak (`r = 0.914–0.996`); on `Qwen7B`, rework requests take **2.16×** longer than normal requests (`19,661 ms` vs `9,095 ms`).
-- **HITL KV retention (Analytical + Real Concurrent vLLM)**: On real concurrent `Qwen3-30B-A3B` (`116,976`-token bounded HBM KV, `8.0 s` gate wait), at `C=16`, `HBM-LRU (APC)` collapses from `99.7%` to **`0.3%`** prefix hit (`3,475.3 ms` post-gate TTFT), whereas vLLM `OffloadingConnector` (`CPU-KV-Offload`) sustains **`99.7%`** hit rate and cuts post-gate TTFT to **`1,256.0 ms` (2.77× faster)** while lifting throughput from `10,468` to `14,257 tok/s`. Goodput across 145 passing 3-family runs rises from `4.170` to `4.650` (excl. exec rework) and **`5.458` pass/Mtok** (excl. all two-layer rework).
+- **HITL KV retention (Analytical + Real Concurrent vLLM)**: On real concurrent `Qwen3-30B-A3B` (`116,976`-token bounded HBM KV, `8.0 s` gate wait), at `C=16`, `HBM-LRU (APC)` collapses from `99.7%` to **`0.3%`** prefix hit (`3,475.3 ms` post-gate TTFT), whereas vLLM `OffloadingConnector` (`CPU-KV-Offload`) sustains **`99.7%`** hit rate and cuts post-gate TTFT to **`1,256.0 ms` (2.77× faster)** while lifting throughput from `10,468` to `14,257 tok/s`. Goodput across 184 passing 3-family runs rises from `4.266` to `4.764` (excl. exec rework) and **`5.562` pass/Mtok** (excl. all two-layer rework).
 
 ### 5. M2-B & M3-A L2 Heterogeneous Long-Horizon Suite (4 tasks × 2 seeds = 8 runs/arm, `oracle`)
 
