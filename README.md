@@ -75,7 +75,7 @@ copy .env.example .env   # set DEEPSEEK_API_KEY
 
 ## Experimental Results (M1 – M3-B)
 
-### 1. M1–M3-A L1 6-Arm Cross-Family Comparison (`oracle`, 8 tasks × 2 seeds = 16 runs/arm)
+### 1. M1–M3-A L1 7-Arm Cross-Family Comparison (`oracle`, 8 tasks × 2 seeds = 16 runs/arm)
 
 | Model Arm | Endpoint / Hardware | Status | Total Pass | Valid Pass | Passing Mean Tokens | Cache Hit | Mean TTFT | Engine Aligned | KV Peak |
 | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -83,11 +83,12 @@ copy .env.example .env   # set DEEPSEEK_API_KEY
 | `deepseek-flash` | DeepSeek Cloud API | `12 pass / 1 fail / 3 error` | 75.0% | 92.3% | 120,055 | 90.1% | 1,170 ms | - | - |
 | `Qwen3.5-Flash (API)` | Alibaba DashScope API | `15 pass / 1 error` | **93.8%** | **100.0%** | 219,441 | - | 851 ms | - | - |
 | `Kimi-K3.2-Flash (API)` | Moonshot Cloud API | `15 pass / 1 error` | **93.8%** | **100.0%** | 151,796 | 85.9% | 2,908 ms | - | - |
+| `Qwen3-30B-A3B-Instruct (vLLM)` | AutoDL `RTX 6000D 84GB` (vLLM 0.11.0, BF16) | `9 pass / 2 fail / 5 error` | **56.3%** | **81.8%** | 80,152 | 85.7% | 467 ms | `237/237` | 24.6% |
 | `Qwen2.5-7B-Instruct` | AutoDL `RTX 4090 D 24GB` (vLLM 0.11.0) | `0 pass / 6 fail / 10 error` | 0.0% | 0.0% | - | 55.7% (all) | 241 ms | `106/106` | 27.3% |
 | `Qwen2.5-14B-Instruct-AWQ` | AutoDL `RTX 4090 D 24GB` (vLLM 0.11.0) | `0 pass / 8 fail / 8 error` | 0.0% | 0.0% | - | 38.2% (all) | 420 ms | `62/62` | 24.3% |
 
-- **Strict cross-family invariance** (23 passing non-DeepSeek pairs `Qwen3.5-Flash` & `Kimi-K3.2-Flash` vs. `deepseek-flash`): 7 structural & caching metrics (`max_width` 100%, `cache_hit_ratio` 100%, `node_count` 95.7%, `plan_coverage` 95.7%, `steps` 95.7%, `depth` 91.3%, `tool_calls` 91.3%) remain `stable_invariant` within ±25%; `plan_tokens`, `tokens`, `max_prompt_tokens`, `llm_calls`, `rework_execution_count`, `mean_ttft_ms`, `mean_decode_ms`, and `mean_tpot_ms` are `model_sensitive`.
-- **7B / 14B-AWQ 0% failure modes**: weak long-horizon tool-chain execution (skipping `python.local`, plain-text hallucinated tool continuations, malformed JSON triggering HTTP 400, and slow 4-bit AWQ decode at ~109.1 ms/tok TPOT), contrasting sharply with `Qwen3.5-Flash` (`93.8%` pass) in the same model family.
+- **Strict cross-family invariance** (31 passing non-DeepSeek pairs including `Qwen3-30B-A3B`, `Qwen3.5-Flash`, & `Kimi-K3.2-Flash` vs. `deepseek-flash`): 7 structural & caching metrics (`max_width` 100%, `cache_hit_ratio` 100%, `plan_coverage` 93.5%, `steps` 87.1%, `node_count` 83.9%, `tool_calls` 83.9%, `depth` 77.4%) remain `stable_invariant` within ±25%; `plan_tokens`, `tokens`, `max_prompt_tokens`, `llm_calls`, `rework_execution_count`, `mean_ttft_ms`, `mean_decode_ms`, and `mean_tpot_ms` are `model_sensitive`.
+- **Open-weight scaling (`7B → 14B-AWQ → 30B-A3B BF16`)**: `7B / 14B-AWQ` fail 0/16 due to weak tool-chain execution and slow 4-bit AWQ decode (~109.1 ms/tok TPOT), whereas `Qwen3-30B-A3B-Instruct-2507` achieves **56.3% total / 81.8% valid pass** with full `237/237` vLLM `/metrics` alignment (`41.5%` cold → `89.8%` warm cache hit).
 
 ### 2. M2-A & M3-B Cross-Family L1 Blind vs. Guided Audit (4 tasks × 2 seeds = 8 pairs/family)
 
@@ -104,11 +105,11 @@ copy .env.example .env   # set DEEPSEEK_API_KEY
 | `Qwen3.5-Flash` | `8/8` / 206.4K / 4.84 | `7/8` / 247.3K / 2.37 | `6/8` / 217.3K / 2.50 | Paired `pool40` **+26.4%** (n=6; +44.2K decl tax + 1.2K drift); Goodput drops ~50% |
 | `Kimi-K3.2-Flash` | `7/8` / 140.2K / 6.75 | `8/8` / 150.8K / 6.63 | `8/8` / 159.9K / 6.26 | Strong schema resilience (`6.75 → 6.26` pass/Mtok), 2–3 distractor calls |
 
-### 4. M3-B Unified Divergence Matrix & Lightweight Engine-Load Coupling
+### 4. M3-B Unified Divergence Matrix & Engine-Load Coupling (with Real Concurrent vLLM HITL-KV Benchmark)
 
-- **Cross-tier × cross-family divergence** (**238** classified runs across L0/L1/L2): **99.15% (`234/236`)** diverge from initial plan, while execution depth expands up to `6.98×–9.48×` in L2; rework count correlates positively with total tokens (`r = 0.2910`).
-- **40 GPU runs (85,097 vLLM `/metrics` samples, 0 preemptions)**: prefix cache hit jumps from `13.6%–33.6%` (cold step 1) to `60.0%–86.7%` (warm step 3+); `prompt_tokens` correlates strongly with KV peak (`r = 0.914–0.996`); on `Qwen7B`, rework requests take **2.16×** longer than normal requests (`19,661 ms` vs `9,095 ms`).
-- **HITL KV retention analytical study** (RTX 4090 `123,776`-token HBM budget, `68.76 s` human gate wait): at `C=8`/`C=16`, `Naive-Pin` overflows HBM (`130.6%` / `261.2%`) and `HBM-LRU` evicts `31.9%` / `84.2%` of waiting sessions (`37.9K` / `199.6K` cold re-prefill tokens), whereas `Gate-Aware-Offload` keeps active HBM at `34.8%` / `69.7%`. Goodput rises from `3.994` to `4.424` (excl. exec rework) and **`5.206` pass/Mtok** (excl. all two-layer rework).
+- **Cross-tier × cross-family divergence** (**254** classified runs across L0/L1/L2): **99.21% (`250/252`)** diverge from initial plan, while execution depth expands up to `5.35×–9.48×` in L2; rework count correlates positively with total tokens (`r = 0.2884`).
+- **56 GPU runs (92,870 vLLM `/metrics` samples, 0 preemptions)**: prefix cache hit jumps from `13.6%–41.5%` (cold step 1) to `60.0%–89.8%` (warm step 3+); `prompt_tokens` correlates strongly with KV peak (`r = 0.914–0.996`); on `Qwen7B`, rework requests take **2.16×** longer than normal requests (`19,661 ms` vs `9,095 ms`).
+- **HITL KV retention (Analytical + Real Concurrent vLLM)**: On real concurrent `Qwen3-30B-A3B` (`116,976`-token bounded HBM KV, `8.0 s` gate wait), at `C=16`, `HBM-LRU (APC)` collapses from `99.7%` to **`0.3%`** prefix hit (`3,475.3 ms` post-gate TTFT), whereas vLLM `OffloadingConnector` (`CPU-KV-Offload`) sustains **`99.7%`** hit rate and cuts post-gate TTFT to **`1,256.0 ms` (2.77× faster)** while lifting throughput from `10,468` to `14,257 tok/s`. Goodput across 145 passing 3-family runs rises from `4.170` to `4.650` (excl. exec rework) and **`5.458` pass/Mtok** (excl. all two-layer rework).
 
 ### 5. M2-B & M3-A L2 Heterogeneous Long-Horizon Suite (4 tasks × 2 seeds = 8 runs/arm, `oracle`)
 

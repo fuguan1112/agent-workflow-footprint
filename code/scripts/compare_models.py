@@ -839,7 +839,7 @@ def main(argv: list[str] | None = None) -> int:
     args.out_dir.mkdir(parents=True, exist_ok=True)
     if args.multi or args.v3:
         selected_variants = args.variants or (
-            ["v4pro", "qwen7b", "qwen14b", "qwen35flash", "kimi32flash"]
+            ["v4pro", "qwen7b", "qwen14b", "qwen3_30b", "qwen35flash", "kimi32flash"]
             if args.v3 else ["v4pro", "qwen7b"]
         )
         data = build_multi_comparison(

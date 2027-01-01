@@ -26,6 +26,7 @@ _COHORT_ORDER = [
     ("L1-guided-kimi32flash", "L1 Guided (Kimi-K3.2-Flash)"),
     ("L1-guided-qwen7b", "L1 Guided (Qwen2.5-7B vLLM)"),
     ("L1-guided-qwen14b", "L1 Guided (Qwen2.5-14B-AWQ vLLM)"),
+    ("L1-guided-qwen3_30b", "L1 Guided (Qwen3-30B-A3B vLLM)"),
     ("L1-blind-deepseek", "L1 Blind (deepseek-flash)"),
     ("L1-blind-qwen35flash", "L1 Blind (Qwen3.5-Flash)"),
     ("L1-blind-kimi32flash", "L1 Blind (Kimi-K3.2-Flash)"),
@@ -47,7 +48,7 @@ def classify_run_id(run_id: str) -> str | None:
         return "L0-base"
     if re.match(r"^l1-[a-z0-9-]+-pilot-s[01]-oracle$", run_id):
         return "L1-guided-flash"
-    if re.match(r"^l1-[a-z0-9-]+-modelcmp-(v4pro|qwen35flash|kimi32flash|qwen7b|qwen14b)-s[01]-oracle$", run_id):
+    if re.match(r"^l1-[a-z0-9-]+-modelcmp-(v4pro|qwen35flash|kimi32flash|qwen7b|qwen14b|qwen3_30b)-s[01]-oracle$", run_id):
         arm = run_id.split("-modelcmp-")[1].split("-s")[0]
         return f"L1-guided-{arm}"
     if re.match(r"^l1-[a-z0-9-]+-blind-s[01]-oracle$", run_id):

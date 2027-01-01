@@ -145,6 +145,24 @@ VARIANTS: dict[str, dict[str, Any]] = {
         "engine_metrics": True,
         "host": {"id": "autodl-gpu", "location": "cloud_vm", "role": "measurement"},
     },
+    "qwen3_30b": {
+        "agent_model": "Qwen3-30B-A3B-Instruct-2507",
+        "label": "Qwen3-30B-A3B-Instruct (vLLM)",
+        "family": "qwen",
+        "endpoint_label": "AutoDL RTX 6000D vLLM (BF16)",
+        "base_url": "http://127.0.0.1:8000/v1",
+        "api_key_env": "VLLM_API_KEY",
+        "temperature": 0.2,
+        "planner_provider": "vllm",
+        "planner_model": "Qwen3-30B-A3B-Instruct-2507",
+        "planner_base_url": "http://127.0.0.1:8000/v1",
+        "planner_api_key_env": "VLLM_API_KEY",
+        "planner_temperature": 0.2,
+        "max_tokens": 8192,
+        "planner_max_tokens": 4096,
+        "engine_metrics": True,
+        "host": {"id": "autodl-gpu", "location": "cloud_vm", "role": "measurement"},
+    },
 }
 PLANNER_MODEL = "deepseek-chat"
 SEED = 0

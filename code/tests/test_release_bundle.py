@@ -92,7 +92,7 @@ class ReleaseBundleTest(unittest.TestCase):
 
     def test_reproduce_script_declares_expected_artifacts(self) -> None:
         self.assertEqual(len(rep_mod.COMMANDS), 5)
-        self.assertEqual(len(rep_mod.EXPECTED_ARTIFACTS), 16)
+        self.assertEqual(len(rep_mod.EXPECTED_ARTIFACTS), 17)
 
     def test_engine_coupling_includes_window_sensitivity(self) -> None:
         tmp = CODE_ROOT / "runs" / "_m4_eng_test"

@@ -74,7 +74,7 @@ copy .env.example .env   # 填写 DEEPSEEK_API_KEY
 
 ## 实验结果汇总（M1 – M3-B）
 
-### 1. M1–M3-A L1 六臂三家族跨模型对比（`oracle`，8 题 × 2 seeds = 16 runs/臂）
+### 1. M1–M3-A L1 七臂三家族跨模型对比（`oracle`，8 题 × 2 seeds = 16 runs/臂）
 
 | 模型臂 | 端点 / 硬件 | 状态分布 | 总通过率 | 有效通过率 | 成功均值 Tokens | 缓存命中率 | 平均 TTFT | 引擎对齐 | KV 峰值 |
 | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -82,11 +82,12 @@ copy .env.example .env   # 填写 DEEPSEEK_API_KEY
 | `deepseek-flash` | DeepSeek Cloud API | `12 pass / 1 fail / 3 error` | 75.0% | 92.3% | 120,055 | 90.1% | 1,170 ms | - | - |
 | `Qwen3.5-Flash (API)` | 阿里云百炼 DashScope API | `15 pass / 1 error` | **93.8%** | **100.0%** | 219,441 | - | 851 ms | - | - |
 | `Kimi-K3.2-Flash (API)` | Moonshot Cloud API | `15 pass / 1 error` | **93.8%** | **100.0%** | 151,796 | 85.9% | 2,908 ms | - | - |
+| `Qwen3-30B-A3B-Instruct (vLLM)` | AutoDL `RTX 6000D 84GB` (vLLM 0.11.0, BF16) | `9 pass / 2 fail / 5 error` | **56.3%** | **81.8%** | 80,152 | 85.7% | 467 ms | `237/237` | 24.6% |
 | `Qwen2.5-7B-Instruct` | AutoDL `RTX 4090 D 24GB` (vLLM 0.11.0) | `0 pass / 6 fail / 10 error` | 0.0% | 0.0% | - | 55.7%（全量） | 241 ms | `106/106` | 27.3% |
 | `Qwen2.5-14B-Instruct-AWQ` | AutoDL `RTX 4090 D 24GB` (vLLM 0.11.0) | `0 pass / 8 fail / 8 error` | 0.0% | 0.0% | - | 38.2%（全量） | 420 ms | `62/62` | 24.3% |
 
-- **严格跨家族不变量**（非 DeepSeek 家族 `Qwen3.5-Flash` & `Kimi-K3.2-Flash` 对 `deepseek-flash` 共 23 对成功配对）：7 项工作流结构与缓存指标（`max_width` 100%、`cache_hit_ratio` 100%、`node_count` 95.7%、`plan_coverage` 95.7%、`steps` 95.7%、`depth` 91.3%、`tool_calls` 91.3%）在 ±25% 内保持 `stable_invariant`；`plan_tokens`、`tokens`、`max_prompt_tokens`、`llm_calls`、`rework_execution_count`、`mean_ttft_ms`、`mean_decode_ms`、`mean_tpot_ms` 属 `model_sensitive`。
-- **7B / 14B-AWQ 0% 失败归因**：中小开源模型在长工具链与规划闭环上能力不足（跳过 `python.local`、纯文本幻觉续写、畸形 JSON 触发 HTTP 400、4-bit AWQ 解码约 109.1 ms/tok TPOT），与同家族云端 `Qwen3.5-Flash`（93.8% 通过）形成鲜明对照。
+- **严格跨家族不变量**（非 DeepSeek 家族 `Qwen3-30B-A3B`、`Qwen3.5-Flash` & `Kimi-K3.2-Flash` 对 `deepseek-flash` 共 31 对成功配对）：7 项工作流结构与缓存指标（`max_width` 100%、`cache_hit_ratio` 100%、`plan_coverage` 93.5%、`steps` 87.1%、`node_count` 83.9%、`tool_calls` 83.9%、`depth` 77.4%）在 ±25% 内保持 `stable_invariant`；`plan_tokens`、`tokens`、`max_prompt_tokens`、`llm_calls`、`rework_execution_count`、`mean_ttft_ms`、`mean_decode_ms`、`mean_tpot_ms` 属 `model_sensitive`。
+- **开源规模缩放（`7B → 14B-AWQ → 30B-A3B BF16`）**：`7B / 14B-AWQ` 因规划执行能力不足与 4-bit AWQ 慢解码（~109.1 ms/tok TPOT）通过率 `0%`，而 `Qwen3-30B-A3B-Instruct-2507` 取得 **56.3% 总通过率 / 81.8% 有效通过率** 并完成 `237/237` 请求的 vLLM `/metrics` 物理对齐（冷启 `41.5%` → 预热 `89.8%`）。
 
 ### 2. M2-A & M3-B 跨家族 L1 去提示泄露审计（Blind vs Guided，4 题 × 2 seeds = 8 对/家族）
 
@@ -103,11 +104,11 @@ copy .env.example .env   # 填写 DEEPSEEK_API_KEY
 | `Qwen3.5-Flash` | `8/8` / 206.4K / 4.84 | `7/8` / 247.3K / 2.37 | `6/8` / 217.3K / 2.50 | 同题配对 `pool40` **+26.4%**（n=6，+44.2K 声明税 + 1.2K 漂移），Goodput 接近腰斩 |
 | `Kimi-K3.2-Flash` | `7/8` / 140.2K / 6.75 | `8/8` / 150.8K / 6.63 | `8/8` / 159.9K / 6.26 | 工具菜单抗干扰稳健（`6.75 → 6.26` pass/Mtok），2–3 次干扰调用 |
 
-### 4. M3-B 计划-执行偏离全景矩阵与轻量化引擎负载耦合实证
+### 4. M3-B 计划-执行偏离全景矩阵与引擎负载耦合实证（含真实并发 vLLM 压测）
 
-- **跨层级 × 跨家族偏离矩阵**（覆盖 **238** 条运行）：总体偏离率 **99.15%（`234/236`）**，L2 执行深度比达 `6.98×–9.48×`；返工总次数与总 Token 呈正相关（`r = 0.2910`）。
-- **40 条真实 GPU 遥测（85,097 条 vLLM `/metrics` 样本，0 抢占）**：冷启缓存命中 `13.6%–33.6%` → 预热后跃升至 `60.0%–86.7%`；`prompt_tokens` 与 KV 峰值强相关（`r = 0.914–0.996`）；`Qwen7B` 上返工请求延迟为正常请求的 **2.16 倍**（`19,661 ms` vs `9,095 ms`）。
-- **HITL KV 保留实证（分析模型）**（RTX 4090 `123,776` tokens 容量、`68.76 s` 真人等待均值）：并发 `C=8`/`C=16` 时，`Naive-Pin` HBM 超载达 `130.6%`/`261.2%`，`HBM-LRU` 驱逐 `31.9%`/`84.2%` 等待会话引发 `37.9K`/`199.6K` 冷重算 token，而 `Gate-Aware-Offload` 将活跃 HBM 压在 `34.8%`/`69.7%`；剔除执行返工 / 全部两层返工后，3 家族 Goodput 由 `3.994` 升至 `4.424` / **`5.206` pass/Mtok**。
+- **跨层级 × 跨家族偏离矩阵**（覆盖 **254** 条运行）：总体偏离率 **99.21%（`250/252`）**，L2 执行深度比达 `5.35×–9.48×`；返工总次数与总 Token 呈正相关（`r = 0.2884`）。
+- **56 条真实 GPU 遥测（92,870 条 vLLM `/metrics` 样本，0 抢占）**：冷启缓存命中 `13.6%–41.5%` → 预热后跃升至 `60.0%–89.8%`；`prompt_tokens` 与 KV 峰值强相关（`r = 0.914–0.996`）；`Qwen7B` 上返工请求延迟为正常请求的 **2.16 倍**（`19,661 ms` vs `9,095 ms`）。
+- **HITL KV 保留实证（分析模型 + 真实并发 vLLM 压测）**：在 `Qwen3-30B-A3B` 真实并发压测（`116,976` tokens 受限 HBM、`8.0 s` 门等待）中，`C=16` 时 `HBM-LRU (APC)` 命中率骤降至 **`0.3%`**（恢复 TTFT 飙升至 `3,475.3 ms`），而 vLLM `OffloadingConnector`（`CPU-KV-Offload`）维持 **`99.7%`** 命中率并将恢复 TTFT 降至 **`1,256.0 ms`（快 2.77×）**、总吞吐从 `10,468` 提升至 `14,257 tok/s`。剔除执行返工 / 全部两层返工后，145 条通过运行 Goodput 由 `4.170` 升至 `4.650` / **`5.458` pass/Mtok**。
 
 ### 5. M2-B & M3-A L2 四道异构长程任务（4 题 × 2 seeds = 8 runs/臂，`oracle`）
 

@@ -36,6 +36,7 @@ EXPECTED_ARTIFACTS: tuple[str, ...] = (
     "engine_load_coupling.md",
     "fig10_engine_load_coupling.svg",
     "fig11_hitl_kv_simulation.svg",
+    "fig12_hitl_kv_real_vllm.svg",
 )
 
 
