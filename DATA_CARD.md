@@ -13,9 +13,9 @@
 
 ## 2. 发布包结构与精确规模（`code/runs/release_v1/`）
 
-原始运行目录位于 `code/runs/`（默认不纳入 Git）；对外标准发布包由 `code/scripts/export_release_bundle.py` 一键导出至 `code/runs/release_v1/`，全部经过脱敏与 SHA-256 校验（**314 个规范 Episode**，已剔除 `_` 临时目录、`scripted` 冒烟及因欠费中断的过渡测试 `qwen36flash`）：
+原始运行目录位于 `code/runs/`（默认不纳入 Git）；对外标准发布包由 `code/scripts/export_release_bundle.py` 一键导出至 `code/runs/release_v1/`，全部经过脱敏与 SHA-256 校验（**314 个规范 Episode**，已剔除 `_` 临时目录、`scripted` 冒烟及因欠费中断的过渡测试 `qwen36flash`），并**同步双写 JSONL（`61.24 MB`）与 HuggingFace Snappy Parquet（`3.79 MB`，8/8 子集全覆盖，附带 `release_v1/README.md` HF Dataset Card）**：
 
-| 导出文件 | 行数 | 内容说明 |
+| 导出文件（同时提供 `.jsonl` 与 `.parquet`） | 行数 | 内容说明 |
 | --- | ---: | --- |
 | `tables/episodes.jsonl` | **314** | 每个 Episode 一行：队列、任务、模型、工具档位、状态/得分、错误类、Token 拆分、计划偏离指标、双层返工数、门等待与缓存命中率 |
 | `tables/workflows.jsonl` | **314** | 工作流 DAG 摘要与 `derived` 特征（含关键路径、阶段区间与双层返工详情；冻结 L0 目录按内存只读回算补全） |

@@ -133,30 +133,183 @@ def _load_task_licenses(tasks_root: Path) -> dict[str, dict[str, str]]:
     return out
 
 
+def _parquet_safe_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Normalize nested structs or mixed-type columns to UTF-8 JSON strings for Parquet."""
+    cols: list[str] = []
+    seen_cols: set[str] = set()
+    for row in rows:
+        for k in row.keys():
+            if k not in seen_cols:
+                seen_cols.add(k)
+                cols.append(k)
+
+    stringify_cols: set[str] = set()
+    for col in cols:
+        kinds: set[str] = set()
+        for row in rows:
+            v = row.get(col)
+            if v is None:
+                continue
+            if isinstance(v, (dict, list)):
+                kinds.add("nested")
+            elif isinstance(v, bool):
+                kinds.add("bool")
+            elif isinstance(v, (int, float)):
+                kinds.add("num")
+            elif isinstance(v, str):
+                kinds.add("str")
+            else:
+                kinds.add("other")
+        if "nested" in kinds or "other" in kinds or len(kinds) > 1:
+            stringify_cols.add(col)
+
+    out: list[dict[str, Any]] = []
+    for row in rows:
+        clean: dict[str, Any] = {}
+        for col in cols:
+            v = row.get(col)
+            if v is not None and col in stringify_cols:
+                clean[col] = json.dumps(v, ensure_ascii=False, sort_keys=True) if isinstance(v, (dict, list)) else str(v)
+            else:
+                clean[col] = v
+        out.append(clean)
+    return out
+
+
 def _write_jsonl(path: Path, rows: list[dict[str, Any]]) -> dict[str, Any]:
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("w", encoding="utf-8", newline="\n") as fh:
         for row in rows:
             fh.write(json.dumps(row, ensure_ascii=False) + "\n")
     parquet_written = False
+    parquet_file: str | None = None
+    parquet_bytes: int | None = None
+    parquet_sha256: str | None = None
+    parquet_error: str | None = None
     try:
         import pyarrow as pa  # type: ignore
         import pyarrow.parquet as pq  # type: ignore
 
         if rows:
-            table = pa.Table.from_pylist(rows)
             pq_path = path.with_suffix(".parquet")
-            pq.write_table(table, pq_path)
-            parquet_written = pq_path.is_file()
-    except Exception:
+            try:
+                table = pa.Table.from_pylist(rows)
+                pq.write_table(table, pq_path, compression="snappy")
+            except Exception:
+                safe_rows = _parquet_safe_rows(rows)
+                table = pa.Table.from_pylist(safe_rows)
+                pq.write_table(table, pq_path, compression="snappy")
+            if pq_path.is_file() and pq.read_metadata(pq_path).num_rows == len(rows):
+                parquet_written = True
+                parquet_file = pq_path.name
+                parquet_bytes = pq_path.stat().st_size
+                parquet_sha256 = _sha256_file(pq_path)
+    except Exception as exc:
         parquet_written = False
+        parquet_error = f"{type(exc).__name__}: {exc}"
     return {
         "file": path.name,
         "rows": len(rows),
         "bytes": path.stat().st_size,
         "sha256": _sha256_file(path),
         "parquet_written": parquet_written,
+        "parquet_file": parquet_file,
+        "parquet_bytes": parquet_bytes,
+        "parquet_sha256": parquet_sha256,
+        "parquet_error": parquet_error,
     }
+
+
+def _render_hf_dataset_card(
+    *,
+    episodes_count: int,
+    formal_tasks_count: int,
+    cohort_counts: dict[str, int],
+    files_meta: dict[str, dict[str, Any]],
+) -> str:
+    configs = [
+        ("episodes", "tables/episodes.parquet", True),
+        ("workflows", "tables/workflows.parquet", False),
+        ("requests", "tables/requests.parquet", False),
+        ("tools", "tables/tools.parquet", False),
+        ("stages", "tables/stages.parquet", False),
+        ("engine_metrics", "tables/engine_metrics.parquet", False),
+        ("otel_genai_spans", "interop/otel_genai_spans.parquet", False),
+        ("aiperf_replay_traces", "interop/aiperf_replay_traces.parquet", False),
+    ]
+    lines = [
+        "---",
+        "license: mit",
+        "language:",
+        "- en",
+        "- zh",
+        "pretty_name: Agent Complex-Task Workflow & Spatiotemporal Load Dataset (v1.0)",
+        "size_categories:",
+        "- n<1K",
+        "tags:",
+        "- agent",
+        "- workflow",
+        "- llm-systems",
+        "- vllm",
+        "- kv-cache",
+        "- trace-dataset",
+        "configs:",
+    ]
+    for cfg_name, pq_rel, is_default in configs:
+        lines.append(f"- config_name: {cfg_name}")
+        if is_default:
+            lines.append("  default: true")
+        lines.extend([
+            "  data_files:",
+            "  - split: train",
+            f"    path: {pq_rel}",
+        ])
+    lines.extend([
+        "---",
+        "",
+        "# Agent Complex-Task Workflow & Spatiotemporal Load Dataset (Release v1.0)",
+        "",
+        f"Sanitized, reproducible release bundle containing **{episodes_count}** canonical episodes across **{formal_tasks_count}** formal tasks.",
+        "",
+        "## Quick Start (`datasets`)",
+        "",
+        "```python",
+        "from datasets import load_dataset",
+        "",
+        "episodes = load_dataset(\"./release_v1\", name=\"episodes\", split=\"train\")",
+        "requests = load_dataset(\"./release_v1\", name=\"requests\", split=\"train\")",
+        "engine = load_dataset(\"./release_v1\", name=\"engine_metrics\", split=\"train\")",
+        "```",
+        "",
+        "## Tables & Row Counts",
+        "",
+        "| Subset | Parquet Path | Rows | Parquet Bytes |",
+        "| --- | --- | ---: | ---: |",
+    ])
+    for cfg_name, pq_rel, _ in configs:
+        jsonl_key = pq_rel.replace(".parquet", ".jsonl")
+        meta = files_meta.get(jsonl_key) or {}
+        rows_n = meta.get("rows", 0)
+        pq_b = meta.get("parquet_bytes") or "-"
+        lines.append(f"| `{cfg_name}` | `{pq_rel}` | {rows_n:,} | {pq_b} |")
+    lines.extend([
+        "",
+        "## Cohort Breakdown",
+        "",
+        "| Cohort | Episodes |",
+        "| --- | ---: |",
+    ])
+    for cid, cnt in sorted(cohort_counts.items()):
+        lines.append(f"| `{cid}` | {cnt} |")
+    lines.extend([
+        "",
+        "## Licensing",
+        "",
+        "- Runner code & documentation: MIT.",
+        "- Synthetic task fixtures: CC-BY-4.0; QuixBugs & ClassEval derivatives: MIT.",
+        "",
+    ])
+    return "\n".join(lines)
 
 
 def audit_release_dir(release_dir: Path, tasks_root: Path = CODE_ROOT / "tasks") -> dict[str, Any]:
@@ -164,7 +317,12 @@ def audit_release_dir(release_dir: Path, tasks_root: Path = CODE_ROOT / "tasks")
     path_hits: list[dict[str, Any]] = []
     pii_hits: list[dict[str, Any]] = []
 
-    for fpath in sorted(release_dir.rglob("*.jsonl")):
+    scan_files = sorted(release_dir.rglob("*.jsonl"))
+    readme_hf = release_dir / "README.md"
+    if readme_hf.is_file():
+        scan_files.append(readme_hf)
+
+    for fpath in scan_files:
         rel = str(fpath.relative_to(release_dir)).replace("\\", "/")
         with fpath.open("r", encoding="utf-8") as fh:
             for idx, line in enumerate(fh, 1):
@@ -394,6 +552,15 @@ def export_release_bundle(
     (out_dir / "release_manifest.json").write_text(
         json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8",
     )
+    (out_dir / "README.md").write_text(
+        _render_hf_dataset_card(
+            episodes_count=len(episodes_rows),
+            formal_tasks_count=manifest["formal_tasks_count"],
+            cohort_counts=manifest["cohort_counts"],
+            files_meta=files_meta,
+        ),
+        encoding="utf-8",
+    )
 
     audit = audit_release_dir(out_dir, tasks_root=tasks_root)
     (out_dir / "release_audit.json").write_text(
@@ -421,8 +588,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--tasks-root", type=Path, default=CODE_ROOT / "tasks")
     args = parser.parse_args(argv)
     res = export_release_bundle(runs_root=args.runs_root, out_dir=args.out_dir, tasks_root=args.tasks_root)
+    parquet_written_count = sum(1 for v in res["manifest"]["files"].values() if v.get("parquet_written"))
     print(json.dumps({
         "episodes_exported": res["manifest"]["episodes_exported"],
+        "parquet_files_written": parquet_written_count,
         "audit_ok": res["audit"]["ok"],
         "secret_leaks": res["audit"]["secret_leaks"],
         "host_path_leaks": res["audit"]["host_path_leaks"],

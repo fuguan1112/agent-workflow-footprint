@@ -139,14 +139,14 @@ copy .env.example .env   # set DEEPSEEK_API_KEY
   - M2-B & M3-A L2 Reports: `l2_pilot_report.md` / `.json` (DeepSeek), `l2_pilot_report_kimi32flash.md` / `.json` (Kimi), `l2_pilot_report_qwen35flash.md` / `.json` (Qwen3.5-Flash), `l2_pilot_report_qwen14b.md` / `.json` (Qwen14B-AWQ)
   - Earlier S6/S8/S9 Baselines: `pilot_report.md`, `s8_replay_report.md`, `s9_go_nogo.md`, `fig1`–`fig4` SVGs
 - **M4 Dataset Release v1.0** (`code/runs/release_v1/`):
-  - **250** canonical episodes (`episodes.jsonl`, `workflows.jsonl`), **4,033** requests, **5,623** tool calls, **902** stages, **85,097** vLLM samples, plus OTel `gen_ai` & AIPerf interop traces (`release_audit.md`: **PASS**, `0` secret/path/PII leaks).
+  - **314** canonical episodes (`episodes.{jsonl,parquet}`, `workflows.{jsonl,parquet}`), **5,008** requests, **6,918** tool calls, **1,106** stages, **92,870** vLLM samples, plus OTel `gen_ai` & AIPerf interop traces (`61.24 MB` JSONL + **`3.79 MB` Snappy Parquet** across all 8 subsets + HuggingFace `README.md` Dataset Card; `release_audit.md`: **PASS**, `0` secret/path/PII leaks).
   - One-click reproduction & export: `.venv/Scripts/python.exe scripts/reproduce_all_reports.py` and `scripts/export_release_bundle.py`.
 
 ---
 
 ## Roadmap
 
-- **M1–M4 (completed)** — vLLM `/metrics` sidecar, 6-arm 3-family L1/L2 validation, cross-family Tool Pool (`oracle`/`pool20`/`pool40`) & Blind vs. Guided audits, 238-run divergence matrix, 40-run vLLM + HITL/KV coupling study, and **Dataset Release v1.0** (`250` sanitized episodes, OTel/AIPerf interop, `DATA_CARD.md`, and 16-artifact one-click reproduction).
+- **M1–M4 + Hardening (completed)** — vLLM `/metrics` sidecar, 7-arm 3-family L1/L2 validation (including `Qwen3-30B-A3B` BF16 end-to-end + `/metrics`), 2-seed cross-family Tool Pool (`oracle`/`pool20`/`pool40`, 144 runs) & Blind vs. Guided audits, 302-run divergence matrix, 56-run vLLM + real concurrent `CPU-KV-Offload` HITL/KV benchmark, and **Dataset Release v1.0** (`314` sanitized episodes in dual JSONL + `3.79 MB` HuggingFace Parquet, OTel/AIPerf interop, `DATA_CARD.md`, and 17-artifact one-click reproduction).
 
 ## License & Contact
 

@@ -76,7 +76,7 @@ copy .env.example .env   # 填写 DEEPSEEK_API_KEY
   - `plan_divergence_report.md` / `.json`、`fig9_plan_divergence_matrix.svg`：覆盖 302 条运行的跨层级 × 跨家族计划偏离矩阵。
   - `engine_load_coupling.md` / `.json`、`fig10_engine_load_coupling.svg`、`fig11_hitl_kv_simulation.svg`、`fig12_hitl_kv_real_vllm.svg`：92,870 条 vLLM 遥测耦合、HITL KV 保留分析模型与真实并发 vLLM 压测对比（`hitl_kv_real_vllm.json`）。
   - `l2_pilot_report.md` / `.json`（DeepSeek **7/8 pass**）、`l2_pilot_report_kimi32flash.md` / `.json`（Kimi **4/8 pass**）、`l2_pilot_report_qwen35flash.md` / `.json`（Qwen3.5-Flash **2/8 pass**）与 `l2_pilot_report_qwen14b.md` / `.json`（Qwen14B-AWQ 0/8 pass，33,701 条引擎样本）。
-  - `release_v1/`（M4 发布包）：**314** 个规范 Episode、`5,008` 条请求、`6,918` 条工具、`92,870` 条引擎样本、OTel/AIPerf 互操作迹及 `release_audit.md`（**PASS**，0 泄露）。
+  - `release_v1/`（M4 发布包）：**314** 个规范 Episode、`5,008` 条请求、`6,918` 条工具、`1,106` 条阶段、`92,870` 条引擎样本、OTel/AIPerf 互操作迹（双写 JSONL `61.24 MB` + HuggingFace Snappy Parquet `3.79 MB` 8/8 子集 + `release_v1/README.md` Dataset Card）及 `release_audit.md`（**PASS**，0 泄露）。
 - **单次运行目录**（`code/runs/<run_id>/`）：
   - `plan.json`、`trace.jsonl`、`eval.json`、`run_meta.json`、`workflow.json`、`load.csv`、`requests.json`、`tools.json`、`stages.json`，GPU 运行另含 `engine_metrics.jsonl`。
 

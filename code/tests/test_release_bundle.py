@@ -70,14 +70,19 @@ class ReleaseBundleTest(unittest.TestCase):
         }), encoding="utf-8")
         (rdir / "workflow.json").write_text(json.dumps({
             "summary": {"steps": 4, "llm_calls": 2, "tool_calls": 3, "rework_execution_count": 1, "rework_interaction_count": 0},
-            "derived": {"rework": {"by_layer": {"execution": {"count": 1}, "interaction": {"count": 0}}}},
+            "derived": {"rework": {"by_layer": {"execution": {"count": 1}, "interaction": {"count": 0}}}, "extra": {}},
         }), encoding="utf-8")
         (rdir / "requests.json").write_text(json.dumps({
             "requests": [
                 {"request_index": 1, "phase": "exec", "model": "deepseek-flash", "prompt_tokens": 500, "completion_tokens": 100, "cached_tokens": 400, "ttft_ms": 200.0, "latency_ms": 500.0, "messages": [{"role": "user", "content": "secret"}]}
             ]
         }), encoding="utf-8")
-        (rdir / "tools.json").write_text(json.dumps({"tool_calls": [{"tool": "python.local", "mock": False}]}), encoding="utf-8")
+        (rdir / "tools.json").write_text(json.dumps({
+            "tool_calls": [
+                {"tool": "python.local", "mock": False, "args": {"n": 1}},
+                {"tool": "fs.read", "mock": False, "args": {"n": "two", "nested": {}}},
+            ]
+        }), encoding="utf-8")
         (rdir / "stages.json").write_text(json.dumps({"stages": [{"stage": "analysis", "duration_ms": 100.0}]}), encoding="utf-8")
 
         res = exp_mod.export_release_bundle(runs_root=runs_dir, out_dir=out_dir, tasks_root=CODE_ROOT / "tasks")
@@ -89,6 +94,20 @@ class ReleaseBundleTest(unittest.TestCase):
         self.assertNotIn("messages", json.loads(req_line))
         self.assertTrue((out_dir / "interop" / "otel_genai_spans.jsonl").is_file())
         self.assertTrue((out_dir / "interop" / "aiperf_replay_traces.jsonl").is_file())
+
+        hf_card = out_dir / "README.md"
+        self.assertTrue(hf_card.is_file())
+        hf_text = hf_card.read_text(encoding="utf-8")
+        self.assertIn("configs:", hf_text)
+        self.assertIn("episodes.parquet", hf_text)
+
+        import pyarrow.parquet as pq  # type: ignore
+
+        for key, fmeta in res["manifest"]["files"].items():
+            if fmeta["rows"] > 0:
+                self.assertTrue(fmeta["parquet_written"], msg=f"parquet not written for {key}: {fmeta.get('parquet_error')}")
+        self.assertEqual(pq.read_table(out_dir / "tables" / "episodes.parquet").num_rows, 1)
+        self.assertEqual(pq.read_table(out_dir / "tables" / "tools.parquet").num_rows, 2)
 
     def test_reproduce_script_declares_expected_artifacts(self) -> None:
         self.assertEqual(len(rep_mod.COMMANDS), 5)

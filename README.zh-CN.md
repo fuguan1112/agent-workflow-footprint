@@ -138,14 +138,14 @@ copy .env.example .env   # 填写 DEEPSEEK_API_KEY
   - M2-B & M3-A L2 长程任务报告：`l2_pilot_report.md` / `.json`（DeepSeek）、`l2_pilot_report_kimi32flash.md` / `.json`（Kimi）、`l2_pilot_report_qwen35flash.md` / `.json`（Qwen3.5-Flash）、`l2_pilot_report_qwen14b.md` / `.json`（Qwen14B-AWQ）
   - 早期 S6/S8/S9 基线报告：`pilot_report.md`、`s8_replay_report.md`、`s9_go_nogo.md`、`fig1`–`fig4` SVG 图表
 - **M4 Dataset Release v1.0 发布包**（`code/runs/release_v1/`）：
-  - **250** 个规范 Episode（`episodes.jsonl`、`workflows.jsonl`）、**4,033** 条请求、**5,623** 条工具调用、**902** 条阶段区间、**85,097** 条 vLLM 遥测，附带 OpenTelemetry `gen_ai` 与 AIPerf 回放互操作迹（`release_audit.md`：**PASS**，密钥/宿主机路径/PII 泄露均为 `0`）。
+  - **314** 个规范 Episode（`episodes.{jsonl,parquet}`、`workflows.{jsonl,parquet}`）、**5,008** 条请求、**6,918** 条工具调用、**1,106** 条阶段区间、**92,870** 条 vLLM 遥测，附带 OpenTelemetry `gen_ai` 与 AIPerf 回放互操作迹；**同步导出 JSONL（`61.24 MB`）与 HuggingFace Snappy Parquet（`3.79 MB`，8/8 子集全覆盖 + `release_v1/README.md` Dataset Card）**（`release_audit.md`：**PASS**，密钥/宿主机路径/PII 泄露均为 `0`）。
   - 一键复现与导出：`.venv\Scripts\python.exe scripts\reproduce_all_reports.py` 与 `scripts\export_release_bundle.py`。
 
 ---
 
 ## 后续路线
 
-- **M1–M4（已完成）**：vLLM `/metrics` 侧车闭环、六臂三家族 L1/L2 跨家族验证、跨家族嵌套工具池与 Blind 审计、238 条偏离全景矩阵、40 条 GPU 引擎负载 × HITL/KV 耦合实证，以及 **Dataset Release v1.0 发布包**（250 条脱敏 Episode、OTel/AIPerf 互操作、`DATA_CARD.md` 与 16 份报告一键复现）。
+- **M1–M4 + 补强（已完成）**：vLLM `/metrics` 侧车闭环、七臂三家族 L1/L2 跨家族验证（含 `Qwen3-30B-A3B` BF16 端到端通过 + `/metrics`）、双 Seed 跨家族嵌套工具池（144 条）与 Blind 审计、302 条偏离全景矩阵、56 条 GPU 引擎负载 + 真实并发 `CPU-KV-Offload` HITL 压测，以及 **Dataset Release v1.0 发布包**（314 条脱敏 Episode 双写 JSONL + `3.79 MB` HuggingFace Parquet、OTel/AIPerf 互操作、`DATA_CARD.md` 与 17 份报告一键复现）。
 
 ## 许可与联系
 
